@@ -362,8 +362,8 @@ def init_run_state(
     ``l2co_optimizers.PLAIN_RUN_OPTIMIZERS``, such as ``"cobyla"``)
     cannot record the series and raise ``NotImplementedError`` when run
     with it; noisy suites do not schedule them. The stepped ones
-    (``"lbfgsb"``, and ``"trustconstr"`` on a task without a box) record
-    it like any bare optimizer.
+    (``"lbfgsb"``, and ``"trustconstr"`` and ``"ipopt"`` on a task
+    without a box) record it like any bare optimizer.
     """
     update_class = optimizer_mapping(optimizer.optimizer)(
         **optimizer.hyperparameters,

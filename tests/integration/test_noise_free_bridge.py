@@ -206,15 +206,16 @@ def test_rollout_export_carries_the_noise_free_series():
 
 # Which scipy entries run whole is l2co-optimizers' call: ``slsqp`` and
 # ``trustconstr`` leave ``PLAIN_RUN_OPTIMIZERS`` when they are stepped
-# (its ADRs 0011 and 0013). ``cobyla`` always runs whole.
+# (its ADRs 0011, 0013 and 0014; ``ipopt`` runs on the same driver
+# through casadi). ``cobyla`` always runs whole.
 _WHOLE_RUN_SCIPY = [
     name
-    for name in ("cobyla", "slsqp", "trustconstr")
+    for name in ("cobyla", "slsqp", "trustconstr", "ipopt")
     if name in lo.PLAIN_RUN_OPTIMIZERS
 ]
 _STEPPED_SCIPY = [
     name
-    for name in ("lbfgsb", "slsqp", "trustconstr")
+    for name in ("lbfgsb", "slsqp", "trustconstr", "ipopt")
     if name not in lo.PLAIN_RUN_OPTIMIZERS
 ]
 

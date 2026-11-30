@@ -202,6 +202,10 @@ HANDSHAKE_POLICY: dict[str, HandshakePolicy] = {
     # iterate next to a BFGS (or exact) Hessian and a trust radius built
     # around it; ``reset`` restarts both at the new point.
     "trustconstr": HandshakePolicy("best", "reset"),
+    # IPOPT's JAX port (l2co-optimizers ADR 0014): its quasi-Newton
+    # memory (or exact Hessian) and inertia perturbation are built at
+    # the iterate; ``reset`` restarts them at the new point.
+    "ipopt": HandshakePolicy("best", "reset"),
 }
 """Handshake policy per optimizer name, keyed as in the registry."""
 
