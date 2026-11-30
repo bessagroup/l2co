@@ -78,6 +78,7 @@ class TestTable:
             "lbfgsb",
             "slsqp",
             "trustconstr",
+            "ipopt",
         }
         for name in resets:
             assert HANDSHAKE_POLICY[name].population == "best", name
