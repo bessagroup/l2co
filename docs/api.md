@@ -50,6 +50,8 @@ The switching layer (ADR 0019): the `SubOpt` adapter a strategy wrapper dispatch
 
 ::: l2co.optimizers.handshake_policy_for
 
+::: l2co.optimizers.switch_handshake
+
 ::: l2co.optimizers.population_best
 
 ::: l2co.optimizers.population_best_one
@@ -98,6 +100,10 @@ the same jitted rollout machinery as any plain optimizer. The stage-0
 fire happens at construction; the stage-1 fire happens in-graph, once,
 at the switch generation. See the design record in
 `docs/adr/0002-l2co-strategy-canonical-path-via-updateclass-bridge.md`.
+Through the registry the budget is in function evaluations: the
+meta-optimizer switches once `round(t * B)` evaluations are spent and
+stops after the generation that reaches B
+(`docs/adr/0029-the-l2co-meta-optimizer-switches-and-stops-by-evaluations.md`).
 
 ::: l2co.l2co_population_strategy
 
@@ -121,6 +127,15 @@ of it into ratio curves, and `plot_performance_profile` draws one.
 ::: l2co.data.performance_profile
 
 ::: l2co.plotting.plot_performance_profile
+
+### Time-shared portfolio
+
+A reference schedule built from stored runs with no new optimization:
+K schedules interleaved in round robin over function evaluations,
+without passing state between them (l2co#115). The result is a schedule
+like any other, so ERT, ERTD and AUC read it unchanged.
+
+::: l2co.data.time_shared_portfolio
 
 ## Databank
 

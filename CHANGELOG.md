@@ -5,7 +5,104 @@ All notable changes to L2CO will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.1.0] - 2026-11-30
+
+> **Breaking for the l2co meta-optimizer** (despite the minor version):
+> its budget now counts evaluations, not iterations. See *Changed*.
+
+### Added
+
+- **Switch-level transfer mode** (#117, `docs/adr/0028`).
+  `l2co.optimizers` exports `TRANSFER_MODES` (`"full"`, `"none"`),
+  `DEFAULT_TRANSFER_MODE` (`"full"`), `validate_transfer_mode` and
+  `transfer_mode_index` (the mode's stable integer code, for a traced
+  per-switch argument). `none` is a cold switch: the incoming
+  optimizer starts as at the beginning of a run and nothing crosses the
+  switch. The behaviour will be implemented in the rl2co environment.
+  `l2co_population_strategy` accepts `transfer_mode` (default `"full"`)
+  and raises `NotImplementedError` on `"none"`.
+- **`opt_state_handshake="bundle"` on `l2co_population_strategy`**
+  (l2co#120). At a switching stage-1 fire the wrapper now can apply
+  rl2co's three-step handshake: reset or continue the incoming state as
+  `HANDSHAKE_POLICY` says, fold in the scale read from the stage-0
+  optimizer, then take the population from the incoming optimizer's own
+  `ask` (where `own_ask`) or the canonical layout, NaN-padded. This is
+  the handshake an RL2CO policy is deployed with, for a matched
+  comparison. `"legacy_reset"` stays the default, so published L2CO
+  results reproduce; the handshake generation is billed as before
+  (ADR 0004).
+- **`l2co.optimizers.switch_handshake`**: the three steps on one
+  `SubOpt` and a `TransferBundle`, free of any caller's run state, so
+  rl2co's environment and wrappers can share it (ADR 0019).
+- **`l2co.data.time_shared_portfolio`: the time-shared portfolio of
+  stored schedules as a schedule of its own** (l2co#115). Run r of the
+  portfolio interleaves run r of K members in round robin, with no state
+  transfer: `best_portfolio(F) = min_k best_k(w_k F)`. It is built from
+  the stored histories, with no new optimization, on the members' budget
+  grid, with `output_min` (and `output_min_true` for noisy tasks),
+  `fevals` and `iterations`, so `calculate_ert`, ERTD and AUC read it
+  unchanged. Options: `weights` (equal by default) and `granularity`
+  (`"fevals"`, idealized, or whole `"iterations"`). The schedule is named
+  `portfolio(<m1>+<m2>+...)` and its attrs mark it as derived.
+- **Optimizers whose population shrinks get their whole evaluation
+  budget.** `evaluations_based_on_dimensionality` divided the budget B
+  by the optimizer's `popsize`, which for JDE21, MadDE and NL-SHADE-RSP
+  is only the starting size, so their runs spent a fraction of B. An
+  optimizer that defines `generations_for_budget(B, d)` on its
+  `UpdateClass` now gets that many steps instead; it wins over
+  `popsize` and `max_fevals_per_step`, and a value below 1 raises
+  `ValueError`. Every other optimizer keeps floor(B / e) (#121,
+  `docs/adr/0026`).
+- **A best-of-N random-schedule reference for the ERTD profile.** The best
+  dynamic schedule cannot be computed, so `ertd_profile(include_random_best=
+  "<schedule>")` adds a tractable stand-in, `random_best_of_N`: for each
+  task, the one run of the named schedule (the uniform-random schedule, so
+  N is its realization count) whose own ERTD curve has the largest area,
+  ties to the run that reached more targets. The reference is
+  **optimistic**: it selects on the outcome, and the picked run fills every
+  realization slot of its task, so a simulated restart only repeats that
+  run and its expected runtime is the run's own cost. Only the runs in
+  `realizations` are candidates. Available on its own as
+  `DataLoader.create_best_run_strategy`, built on the generic
+  `DataLoader.create_run_strategy` (one picked run of one schedule per
+  task, as a new schedule). Plots draw it as a black dotted line with star
+  markers, labelled "Best of N random (per task)" (#118).
+- **A style and label for the per-task, per-cost VBS oracle**
+  (`vbs_budget`) in ERTD plots (#135), for l2co_experiments' fourth
+  oracle reference.
+
+### Changed
+
+- **The l2co meta-optimizer switches and stops by evaluations** (#130,
+  issue #128, `docs/adr/0029`). **Breaking:** the factory reads
+  `budget_fn(task=task)` as B *evaluations*, not iterations, so
+  `partial(fixed_budget, budget=N)` now gives an N-evaluation run. Stage 1
+  fires at the first ask once `round(t*B)` evaluations are spent, and the
+  run stops at B (OR-ed with the step's own stop). L-BFGS is billed one
+  evaluation per line-search trial, so stored l2co checkpoints
+  (`l2co_20260827_*`) and stored l2co L-BFGS fevals are not comparable
+  with 2.0.x. The public `l2co_population_strategy` stays
+  generation-based.
+- **Policy schedules take their budget from `evaluation_budget`** (#129,
+  issue #127). `evaluation_budget` accepts and ignores a keyword-only
+  `optimizer=`. `evaluations_based_on_dimensionality` still raises
+  `TypeError` for a schedule, now pointing at `evaluation_budget`. A
+  schedule cell is accepted by the databank when each run stopped at B:
+  the step that first reached its final fevals F started below B and
+  `B <= F`.
+
+### Fixed
+
+- **`opt_state_handshake` is forwarded from an l2co step to the
+  strategy** (#133), so an L2CO step configured with `"bundle"` really
+  deploys with the bundle handshake.
+- **Scripted and random rl2co schedules pass the stop-at-B budget check**
+  in the databank (#134). Before, every cell of the fixed schedules was
+  refused at store write.
+- **CI covers the DE ports and MLSL added to l2co-optimizers 0.6.0**
+  (#131). The bridge tests build the new optimizers with what they need,
+  and plot colours include them. l2co now requires
+  `l2co-optimizers>=0.6.0` and `l2co-tasks>=0.6.0`.
 
 ## [2.0.1] - 2026-11-08
 

@@ -60,13 +60,15 @@ class OptStyle:
         Hex colour code, by default ``"#000000"``.
     marker : str or None
         Matplotlib marker symbol, by default ``None``.
-    linestyle : str
-        Matplotlib linestyle string, by default ``"-"``.
+    linestyle : str or tuple
+        Matplotlib linestyle: a named string, or an ``(offset, (on, off,
+        ...))`` dash tuple once the four named styles are taken; by
+        default ``"-"``.
     """
 
     color: str = "#000000"
     marker: str | None = None
-    linestyle: str = "-"
+    linestyle: str | tuple = "-"
 
 
 BASE_OPT_STYLES = {
@@ -137,8 +139,9 @@ BASE_OPT_STYLES.update(
         # drew rl2co black, and the manuscript describes it as black.
         "rl2co": OptStyle(color="#000000", marker="o", linestyle="-"),
         "randomsearch": OptStyle(color="#888888", marker=None, linestyle=":"),
-        # The three oracle references: black, and each in its own broken
-        # line so none reads as one of the portfolio's solid curves.
+        # The four oracle references: black (vbs_budget grey), each in
+        # its own broken line so none reads as one of the portfolio's
+        # solid curves.
         #
         # "sbs" -- the single best solver, one optimizer for the whole task
         # set (`DataLoader.single_best_schedule`).
@@ -153,6 +156,27 @@ BASE_OPT_STYLES.update(
         # dashed sbs and the dotted vbs, as it is between them in what it
         # may know. An exact key, so it pins ahead of base "vbs".
         "vbs_task": OptStyle(color="#000000", marker=None, linestyle="-."),
+        # "vbs_budget" -- the per-task, per-cost virtual best solver: on
+        # each task and at each cost, the best curve any candidate reaches
+        # (l2co_experiments' ertd_report, oracle_pick="auc"). It runs
+        # close to vbs_task, so it is the one oracle in grey (a darker
+        # grey than randomsearch's), and it may know the most of the four,
+        # so it gets the densest broken line, dash-dot-dot. An exact key,
+        # so it pins ahead of base "vbs".
+        "vbs_budget": OptStyle(
+            color="#6E6E6E", marker=None, linestyle=(0, (3, 1, 1, 1, 1, 1))
+        ),
+        # "random_best_of_N" -- the best-of-N random-schedule reference,
+        # `ertd_profile(include_random_best=...)`: per task, the best run
+        # of the random schedule. Black like the oracles it sits beside
+        # (it is as optimistic: it selects on the outcome), dotted like
+        # vbs, the other bound, and starred to tell the two apart. An
+        # exact key, so the ``split("_")[0]`` fallback never sends it to
+        # a "random" base (an unlisted name falls to black solid, the
+        # learned policies' line).
+        "random_best_of_N": OptStyle(
+            color="#000000", marker="*", linestyle=":"
+        ),
         # Variant pin (a key with an underscore suffix, resolved ahead of
         # the base optimizer -- see get_schedule_styles). Every rl2co
         # schedule otherwise collapses onto base "rl2co" and so onto one
@@ -203,7 +227,22 @@ _NAMED_QUASI_NEWTON = (
 )
 _NAMED_GRADIENT = ("nonlinearcg",)
 _NAMED_MODEL_BASED = ("cobyla", "cobyqa")
-_NAMED_DIRECT_SEARCH = ("neldermead", "powell")
+_NAMED_DIRECT_SEARCH = ("mlsl", "neldermead", "powell")
+# The differential-evolution ports with a population-size reduction
+# planned against the budget (jDE21, MadDE and NL-SHADE-RSP, each with
+# its MetaBox twin) are named too: the released l2co-optimizers that the
+# docs build installs predates them, so no mapping of theirs is imported
+# here. MLSL samples the box uniformly and
+# runs Powell from the promising points: no gradient and no model, so it
+# sits with the direct searches.
+_NAMED_POPULATION = (
+    "jde21",
+    "jde21metabox",
+    "madde",
+    "maddemetabox",
+    "nlshadersp",
+    "nlshaderspmetabox",
+)
 
 #: Every categorised optimizer, per category, in the fixed order its
 #: members take their styles in. Read off the registries where they are
@@ -234,6 +273,7 @@ CATEGORY_MEMBERS: dict[str, tuple[str, ...]] = {
                 if cls in population_based_algorithms.values()
             ]
             + list(shade_mapping)
+            + list(_NAMED_POPULATION)
         )
     ),
     CATEGORY_MODEL_BASED: tuple(
@@ -264,6 +304,11 @@ OPTIMIZER_CATEGORIES: dict[str, str] = {
 #: vision is OKLab dE 15.1 (population's lighter green against
 #: model-based gold).
 #:
+#: Population-based has a third, darker green (one L step below, chroma
+#: eased to 85% to stay in gamut) since the differential-evolution ports
+#: took it to 14 members, past two shades times six patterns; it leaves
+#: the worst cross-category pair at dE 15.1.
+#:
 #: Quasi-Newton's second shade steps *darker*: a lighter purple drifts
 #: toward the blues, dropping its protanopic distance to them from 4.5 to
 #: 3.5, while the darker one keeps every other category at dE >= 18.1
@@ -292,7 +337,7 @@ CATEGORY_PALETTES: dict[str, tuple[str, ...]] = {
         "#d45624",
         "#e9693a",
     ),
-    CATEGORY_POPULATION: ("#089d49", "#29b159"),
+    CATEGORY_POPULATION: ("#148840", "#089d49", "#29b159"),
     CATEGORY_MODEL_BASED: ("#bd9f13",),
     CATEGORY_DIRECT_SEARCH: ("#014441",),
 }
@@ -468,6 +513,8 @@ LABEL_MAP = {
     "sbs": "SBS",
     "vbs": "VBS (per run)",
     "vbs_task": "VBS (per task)",
+    "vbs_budget": "VBS (per task and cost)",
+    "random_best_of_N": "Best of N random (per task)",
     # "l2co": r"\textbf{L2CO (Ours)}",  # You can even use LaTeX bold here
     "stage0": r"L2CO ($g_\text{first}$)",
     "l2co": r"L2CO ($g_\text{first} \rightarrow g_\text{second}$)",

@@ -291,19 +291,38 @@ def test_single_best_scores_add_up_over_task_shards(shard_size: int) -> None:
 
 
 @pytest.mark.parametrize("by", ["optimizer", "category"])
-def test_the_three_oracles_draw_distinct_black_lines(by: str) -> None:
+def test_the_four_oracles_draw_distinct_black_lines(by: str) -> None:
     """Each oracle keeps its own dash pattern, in either colouring mode.
 
-    ``vbs_task`` must not collapse onto base ``vbs``'s style through the
-    ``split("_")[0]`` fallback.
+    ``vbs_task`` and ``vbs_budget`` must not collapse onto base
+    ``vbs``'s style through the ``split("_")[0]`` fallback.
     """
-    styles = get_schedule_styles(["sbs", "vbs", "vbs_task", "cmaes"], by=by)
-    oracle = [styles[s] for s in ("sbs", "vbs", "vbs_task")]
-    assert {st.color for st in oracle} == {"#000000"}
-    assert len({st.linestyle for st in oracle}) == 3
+    names = ("sbs", "vbs", "vbs_task", "vbs_budget")
+    styles = get_schedule_styles([*names, "cmaes"], by=by)
+    oracle = [styles[s] for s in names]
+    assert {styles[s].color for s in names[:3]} == {"#000000"}
+    # vbs_budget runs close to vbs_task: grey, and not randomsearch's grey.
+    assert styles["vbs_budget"].color not in ("#000000", "#888888")
+    assert len({st.linestyle for st in oracle}) == 4
 
 
 def test_oracle_labels_name_their_granularity() -> None:
     assert display_name("sbs") == "SBS"
     assert display_name("vbs") == "VBS (per run)"
     assert display_name("vbs_task") == "VBS (per task)"
+    assert display_name("vbs_budget") == "VBS (per task and cost)"
+
+
+def test_the_best_of_n_reference_has_its_own_style_and_label() -> None:
+    """``random_best_of_N`` draws a black line of its own, with a label.
+
+    Unlisted, it falls back to a plain black solid line -- the trained
+    policies' -- and to its raw name.
+    """
+    names = ["sbs", "vbs", "vbs_task", "l2co", "rl2co", "random_best_of_N"]
+    styles = get_schedule_styles([*names, "randomsearch", "cmaes"])
+    ref = styles["random_best_of_N"]
+    assert ref.color == "#000000"
+    others = {(styles[s].linestyle, styles[s].marker) for s in names[:-1]}
+    assert (ref.linestyle, ref.marker) not in others
+    assert display_name("random_best_of_N") == "Best of N random (per task)"

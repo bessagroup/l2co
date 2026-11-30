@@ -42,9 +42,13 @@ from l2co import (
 )
 from l2co._src.meta_optimizer import L2COUpdateClass
 from l2co._src.meta_optimizer import l2co_population_based_fn
-from l2co._src.strategy_wrapper import State, l2co_population_strategy
+from l2co._src.strategy_wrapper import (
+    State,
+    _l2co_population_strategy,
+    l2co_population_strategy,
+)
 from l2co.models import MLP, LSTM_Encoder
-from l2co.optimizers import grad_sub_optimizer
+from l2co.optimizers import CONF_ABSENT, TransferBundle, grad_sub_optimizer
 from l2co.sampling import normal_sampling
 
 MAX_ITERATIONS = 8
@@ -60,6 +64,9 @@ ADAM = OptimizationStep(
     optimizer="adam", hyperparameters={"learning_rate": 0.03}
 )
 MENU = (SEPCMAES, ADAM)
+CMAES = OptimizationStep(optimizer="cma_es")
+LBFGS = OptimizationStep(optimizer="lbfgs")
+SIMPLE_GA = OptimizationStep(optimizer="simple_ga")
 
 
 def _task():
@@ -82,7 +89,7 @@ def _force_choice(mlp: MLP, idx: int) -> MLP:
     )
 
 
-def _make_model(stage0_idx: int, stage1_idx: int) -> L2COModel:
+def _make_model(stage0_idx: int, stage1_idx: int, menu=MENU) -> L2COModel:
     """Build a tiny L2COModel whose two fires are forced to the
     given menu indices."""
     key = jr.key(7)
@@ -90,19 +97,19 @@ def _make_model(stage0_idx: int, stage1_idx: int) -> L2COModel:
 
     fp_task = FeatureProcessor.init(schema={"dimensionality": "continuous"})
     fp_opt = FeatureProcessor.init(
-        schema={"optimizer": [step.name for step in MENU]}
+        schema={"optimizer": [step.name for step in menu]}
     )
 
     stage0_mlp = _force_choice(
         MLP.init(
-            in_size=1, out_size=len(MENU), width_size=8, depth=1, key=k_s0
+            in_size=1, out_size=len(menu), width_size=8, depth=1, key=k_s0
         ),
         stage0_idx,
     )
     stage0 = EquinoxStage0Model.init(
         feature_processor_task=fp_task,
         model=stage0_mlp,
-        optimizers=list(MENU),
+        optimizers=list(menu),
     )
 
     history_encoder = LSTM_Encoder(
@@ -117,7 +124,7 @@ def _make_model(stage0_idx: int, stage1_idx: int) -> L2COModel:
     stage1_mlp = _force_choice(
         MLP.init(
             in_size=8 * 2 + 8,
-            out_size=len(MENU),
+            out_size=len(menu),
             width_size=8,
             depth=1,
             key=k_mlp,
@@ -131,7 +138,7 @@ def _make_model(stage0_idx: int, stage1_idx: int) -> L2COModel:
         mixed_embedding_optimizer=me_opt,
         history_encoder=history_encoder,
         model=stage1_mlp,
-        optimizers=list(MENU),
+        optimizers=list(menu),
     )
     return L2COModel(stage0_model=stage0, stage1_model=stage1)
 
@@ -166,7 +173,9 @@ def _zero_grads(population):
     return jax.tree.map(jnp.zeros_like, population)
 
 
-def _run_generations(strategy, state, fitness_per_gen, start_key=100):
+def _run_generations(
+    strategy, state, fitness_per_gen, start_key=100, value_fn=None
+):
     """Drive ``len(fitness_per_gen)`` ask/tell cycles with synthetic
     per-generation fitness vectors; returns the final state."""
     for g, fitness in enumerate(fitness_per_gen):
@@ -179,6 +188,7 @@ def _run_generations(strategy, state, fitness_per_gen, start_key=100):
             state,
             strategy.default_params,
             grads=_zero_grads(population),
+            value_fn=value_fn,
         )
     return state
 
@@ -626,6 +636,129 @@ class TestStage1Fire:
         assert int(state.active_opt_idx) == 0
 
 
+#                                                Evaluation budget (l2co#128)
+# =============================================================================
+
+
+def _make_eval_strategy(max_evaluations, t=T, stage0_idx=0, stage1_idx=1):
+    """The strategy as the meta-optimizer builds it: switch by evaluations."""
+    task = _task()
+    strategy = _l2co_population_strategy(
+        model=_make_model(stage0_idx, stage1_idx),
+        task=task,
+        sampler=normal_sampling,
+        t=t,
+        max_evaluations=max_evaluations,
+    )
+    return strategy, task
+
+
+def _sep_fitness(strategy, value):
+    """Full-width fitness for one sepcmaes generation (menu slot 0)."""
+    n = strategy.population_size
+    return value + 0.1 * jnp.arange(n, dtype=float)
+
+
+class TestEvaluationBudget:
+    def test_total_fevals_counts_each_generations_evaluations(self):
+        strategy, _ = _make_eval_strategy(max_evaluations=1000)
+        sep_popsize = strategy.sub_optimizers[0].popsize
+        _, state = _initial_state(strategy)
+        assert int(state.total_fevals) == 0
+        state = _run_generations(
+            strategy,
+            state,
+            [_sep_fitness(strategy, LOSS_BASE + g) for g in range(3)],
+        )
+        assert int(state.total_fevals) == 3 * sep_popsize
+
+    def test_fires_at_first_ask_once_t_of_the_evaluations_are_spent(self):
+        # B = 50, t = 0.5: stage-1 fires once 25 evaluations are spent,
+        # not after round(t * B) = 25 generations.
+        strategy, _ = _make_eval_strategy(max_evaluations=50, t=0.5)
+        sep_popsize = strategy.sub_optimizers[0].popsize
+        assert sep_popsize > 1
+        generations_to_spend_25 = -(-25 // sep_popsize)
+        _, state = _initial_state(strategy)
+        for g in range(generations_to_spend_25):
+            population, state = strategy.ask(
+                jr.key(100 + g), state, strategy.default_params
+            )
+            assert not bool(state.fired)
+            state, _ = strategy.tell(
+                jr.key(150 + g),
+                population,
+                _sep_fitness(strategy, LOSS_BASE + 10.0 - g),
+                state,
+                strategy.default_params,
+                grads=_zero_grads(population),
+            )
+        assert int(state.total_fevals) >= 25
+        _, state = strategy.ask(jr.key(999), state, strategy.default_params)
+        assert bool(state.fired)
+        assert int(state.active_opt_idx) == 1
+
+    def test_stage1_sees_the_training_grid_length_up_to_t(self):
+        # Stage-1 was trained on histories nearest-resampled onto the
+        # BUDGET_STEPS grid and cut at t (DataLoader.select_t). Under an
+        # evaluation budget it sees that many points, whatever the
+        # number of generations; the raw buffer holds round(t * B).
+        import xarray as xr
+
+        from l2co._src.databank.layout import BUDGET_STEPS
+        from l2co._src.naming import BUDGET
+        from l2co._src.validation import normalize_budget_grid
+
+        grid = normalize_budget_grid(
+            xr.Dataset({"v": (BUDGET, np.arange(50.0))}), BUDGET_STEPS
+        )
+        trained_length = grid.sel(
+            {BUDGET: slice(grid[BUDGET][0].item(), 0.5)}
+        ).sizes[BUDGET]
+
+        seen = []
+
+        class RecordingEncoder(eqx.Module):
+            def __call__(self, x):
+                jax.debug.callback(lambda v: seen.append(np.asarray(v)), x)
+                return jnp.zeros(8)
+
+        task = _task()
+        model = _make_model(0, 1)
+        model = eqx.tree_at(
+            lambda m: m.stage1_model.history_encoder, model, RecordingEncoder()
+        )
+        strategy = _l2co_population_strategy(
+            model=model,
+            task=task,
+            sampler=normal_sampling,
+            t=0.5,
+            max_evaluations=50,
+        )
+        _, state = _initial_state(strategy)
+        assert state.traj_mean.shape == (25,)
+        sep_popsize = strategy.sub_optimizers[0].popsize
+        n_gens = -(-25 // sep_popsize)
+        state = _run_generations(
+            strategy,
+            state,
+            [
+                _sep_fitness(strategy, LOSS_BASE + 10.0 - g)
+                for g in range(n_gens)
+            ],
+        )
+        _, state = strategy.ask(jr.key(999), state, strategy.default_params)
+        assert bool(state.fired)
+        (x_history,) = seen
+        assert x_history.shape[0] == trained_length
+        assert np.isfinite(x_history).all()
+        # The losses fell every generation, so the resampled trajectory
+        # runs from the first generation's value down to the last's.
+        traj = x_history[:, 0]
+        assert (np.diff(traj) <= 0).all()
+        assert traj[0] > traj[-1]
+
+
 #                                                                       Bridge
 # =============================================================================
 
@@ -682,6 +815,41 @@ class TestBridge:
         # Pre-fire generations billed the stage-0 optimizer.
         assert active == 1  # forced switch to adam
 
+    def test_step_fn_bills_lbfgs_line_search_and_matches_total_fevals(self):
+        # stage-0 = lbfgs, never left within these steps. Its line
+        # search evaluates the loss more than once in a step; the history
+        # records that cost, and the history and the strategy's running
+        # count are the same number (l2co#128).
+        task = _task()
+        strategy = _l2co_population_strategy(
+            model=_make_model(1, 1, menu=(SEPCMAES, LBFGS)),
+            task=task,
+            sampler=normal_sampling,
+            t=T,
+            max_evaluations=1000,
+        )
+        _, static = eqx.partition(task.model, eqx.is_inexact_array)
+        init_fn, step_fn = l2co_population_based_fn(
+            strategy=strategy,
+            static=static,
+            loss_fn=task.loss_fn,
+            bounded=(None, None),
+            pass_rng=task.pass_rng,
+        )
+        template = eqx.filter(task.model, eqx.is_inexact_array)
+        population = normal_sampling(
+            jr.key(0), template, strategy.population_size
+        )
+        carry = (population, init_fn(population, jr.key(1)), jr.key(2))
+        billed = []
+        for _ in range(4):
+            carry, history = step_fn(carry, {})
+            billed.append(int(history.fevals))
+        _, state, _ = carry
+        assert int(state.active_opt_idx) == 1
+        assert max(billed) > 1
+        assert sum(billed) == int(state.total_fevals)
+
     def test_l2co_update_registry_contract_via_factory(self):
         # The full disk-loading path is covered by the integration
         # test; here we check the classmethod's non-loading plumbing
@@ -698,7 +866,8 @@ class TestBridge:
             update_class = L2COUpdateClass.l2co_population_update(
                 task=task,
                 opt_hash=1234,
-                budget_fn=lambda *, task: MAX_ITERATIONS,
+                # B = 8 evaluations: t * B = 4 (docs/adr/0029).
+                budget_fn=lambda *, task: 8,
                 stage0_model="unused",
                 stage1_model="unused",
                 t=T,
@@ -710,6 +879,128 @@ class TestBridge:
             _resolved_popsize(step, task) for step in MENU
         )
         assert update_class.hash == 1234
+
+    @staticmethod
+    def _factory(task, budget_fn, stop_fn=None, **hyperparameters):
+        import l2co._src.models.l2co_model as l2co_model_mod
+
+        model = _make_model(0, 1)
+        original = l2co_model_mod.L2COModel.load
+        l2co_model_mod.L2COModel.load = classmethod(
+            lambda cls, stage0_model, stage1_model: model
+        )
+        try:
+            return L2COUpdateClass.l2co_population_update(
+                task=task,
+                opt_hash=1234,
+                budget_fn=budget_fn,
+                stage0_model="unused",
+                stage1_model="unused",
+                t=T,
+                sampler=normal_sampling,
+                stop_fn=stop_fn,
+                **hyperparameters,
+            )
+        finally:
+            l2co_model_mod.L2COModel.load = original
+
+    @staticmethod
+    def _state_at(update_class, task, total_fevals):
+        template = eqx.filter(task.model, eqx.is_inexact_array)
+        population = normal_sampling(jr.key(0), template, update_class.popsize)
+        state = update_class.init_fn(population, jr.key(1))
+        return eqx.tree_at(
+            lambda s: s.total_fevals,
+            state,
+            jnp.asarray(total_fevals, dtype=state.total_fevals.dtype),
+        )
+
+    @pytest.mark.parametrize("user_fires", [None, False, True])
+    def test_factory_stop_fn_stops_at_b_or_the_users_stop(self, user_fires):
+        # The factory's stop_fn is (total_fevals >= B) OR the step's own
+        # stopping criteria (l2co#128): the B-stop never replaces the
+        # user's stop, and the user's stop never masks the B-stop.
+        task = _task()
+        b = 8
+        user_stop = (
+            None
+            if user_fires is None
+            else (lambda recent, state: jnp.asarray(user_fires))
+        )
+        update_class = self._factory(
+            task, budget_fn=lambda *, task: b, stop_fn=user_stop
+        )
+        user = bool(user_fires)
+        for spent, b_reached in ((0, False), (b - 1, False), (b, True)):
+            state = self._state_at(update_class, task, spent)
+            assert bool(update_class.stop_fn(None, state)) == (
+                b_reached or user
+            ), (spent, user_fires)
+
+    def test_factory_b_matches_the_runs_scan_length(self):
+        # Dataset generation sizes the run's scan with
+        # budget_fn(task=task, optimizer=update_class); the factory reads
+        # B from budget_fn(task=task). With the schedule budget function
+        # the two agree, so the scan has room for every step B can buy
+        # and the stop sits at the same B (l2co#128).
+        from functools import partial
+
+        from l2co.budget import evaluation_budget
+
+        task = _task()
+        budget_fn = partial(evaluation_budget, evaluations_per_dimension=4)
+        update_class = self._factory(task, budget_fn=budget_fn)
+        b = budget_fn(task=task)
+        assert b == 4 * task.dimensionality
+        assert budget_fn(task=task, optimizer=update_class) == b
+        assert not bool(
+            update_class.stop_fn(
+                None, self._state_at(update_class, task, b - 1)
+            )
+        )
+        assert bool(
+            update_class.stop_fn(None, self._state_at(update_class, task, b))
+        )
+
+    @pytest.mark.parametrize(
+        ("hyperparameters", "expected"),
+        [
+            ({}, "legacy_reset"),
+            ({"opt_state_handshake": "bundle"}, "bundle"),
+            ({"opt_state_handshake": "per_optimizer"}, "per_optimizer"),
+        ],
+    )
+    def test_factory_forwards_opt_state_handshake(
+        self, monkeypatch, hyperparameters, expected
+    ):
+        # A step's hyperparameters reach the factory as keyword
+        # arguments (the registry call in init_run_state). The handshake
+        # mode among them must reach the strategy, not vanish into
+        # **hyperparameters; without one the default stays legacy_reset.
+        import l2co._src.meta_optimizer as meta_mod
+
+        built = []
+        original = meta_mod._l2co_population_strategy
+
+        def spy(*args, **kwargs):
+            strategy = original(*args, **kwargs)
+            built.append(strategy)
+            return strategy
+
+        monkeypatch.setattr(meta_mod, "_l2co_population_strategy", spy)
+        self._factory(_task(), budget_fn=lambda *, task: 8, **hyperparameters)
+        assert len(built) == 1
+        assert built[0].opt_state_handshake == expected
+
+    def test_factory_rejects_unknown_opt_state_handshake(self):
+        # An unknown mode is refused by the strategy's own validation,
+        # not silently dropped.
+        with pytest.raises(ValueError, match="opt_state_handshake"):
+            self._factory(
+                _task(),
+                budget_fn=lambda *, task: 8,
+                opt_state_handshake="reset_everything",
+            )
 
 
 def _resolved_popsize(step: OptimizationStep, task) -> int:
@@ -751,6 +1042,31 @@ class TestOptStateHandshakeGate:
                 t=T,
                 max_iterations=MAX_ITERATIONS,
                 opt_state_handshake="reset_everything",
+            )
+
+    def test_cold_transfer_mode_is_refused(self):
+        # A cold switch (issue #117) is implemented in the rl2co env
+        # only; this wrapper must refuse it rather than silently run a
+        # full handshake.
+        with pytest.raises(NotImplementedError, match="transfer_mode='none'"):
+            l2co_population_strategy(
+                model=_make_model(0, 0),
+                task=_task(),
+                sampler=normal_sampling,
+                t=T,
+                max_iterations=MAX_ITERATIONS,
+                transfer_mode="none",
+            )
+
+    def test_unknown_transfer_mode_is_rejected(self):
+        with pytest.raises(ValueError, match="transfer mode"):
+            l2co_population_strategy(
+                model=_make_model(0, 0),
+                task=_task(),
+                sampler=normal_sampling,
+                t=T,
+                max_iterations=MAX_ITERATIONS,
+                transfer_mode="cold",
             )
 
     def _switching_fire(self, opt_state_handshake):
@@ -832,3 +1148,246 @@ class TestOptStateHandshakeGate:
             best_leaf = jax.tree.leaves(state.best_solution)[0]
             assert jnp.allclose(leaf[0], best_leaf), variant
             assert jnp.isfinite(leaf[1:]).all(), variant
+
+
+#                                              opt_state_handshake="bundle"
+# =============================================================================
+
+
+def _bundle_fire(
+    stage0_idx,
+    stage1_idx,
+    menu=MENU,
+    mode="bundle",
+    prep=None,
+    edit_strategy=None,
+):
+    """Drive a strategy up to its stage-1 fire and run the firing ``ask``.
+
+    ``best_solution`` is displaced before the firing ask (see
+    :meth:`TestOptStateHandshakeGate._switching_fire`); ``prep`` may
+    edit the pre-fire state further. Returns the strategy, the pre-fire
+    state, the emitted population, the post-ask state and the key the
+    firing ``ask`` got.
+    """
+    strategy = l2co_population_strategy(
+        model=_make_model(stage0_idx, stage1_idx, menu),
+        task=_task(),
+        sampler=normal_sampling,
+        t=T,
+        max_iterations=MAX_ITERATIONS,
+        opt_state_handshake=mode,
+    )
+    if edit_strategy is not None:
+        strategy = edit_strategy(strategy)
+    n = strategy.population_size
+    _, state = _initial_state(strategy)
+    values = [LOSS_BASE + v for v in (5.0, 4.0, 6.0, 3.0)][
+        : strategy.switch_generation
+    ]
+    fits = [jnp.full((n,), jnp.nan).at[0].set(v) for v in values]
+    # A line-search menu entry (lbfgs) needs a value_fn in every tell.
+    state = _run_generations(
+        strategy, state, fits, value_fn=lambda p: jnp.sum(p**2)
+    )
+    state = eqx.tree_at(
+        lambda s: s.best_solution,
+        state,
+        jax.tree.map(lambda x: x + 5.0, state.best_solution),
+    )
+    if prep is not None:
+        state = prep(state)
+    key = jr.key(999)
+    population, after = strategy.ask(key, state, strategy.default_params)
+    assert bool(after.fired)
+    assert int(after.active_opt_idx) == stage1_idx
+    return strategy, state, population, after, key
+
+
+def _outgoing_bundle(strategy, before, out_idx):
+    """The bundle read off the outgoing (stage-0) optimizer."""
+    sigma, conf = strategy.sub_optimizers[out_idx].transfer_read_fn(
+        before.sub_states[out_idx]
+    )
+    return TransferBundle(
+        x=before.best_solution,
+        f=before.best_fitness,
+        sigma=sigma,
+        conf_sigma=conf,
+    )
+
+
+def _trees_equal(a, b) -> bool:
+    return TestOptStateHandshakeGate._leaves_equal(
+        jax.tree.leaves(a), jax.tree.leaves(b)
+    )
+
+
+class TestBundleHandshake:
+    """``opt_state_handshake="bundle"``: rl2co's three steps at the fire.
+
+    Expected values are composed by hand from the sub-optimizers' own
+    ports in rl2co's order -- read the outgoing scale, reset-or-continue
+    the incoming state, write the scale, then the incoming optimizer's
+    own ``ask`` or the canonical layout, NaN-padded (l2co#120).
+    """
+
+    def test_es_continues_with_the_carried_scale_and_asks_for_itself(self):
+        # cma_es (1) -> sepcmaes (0): continue, rescale, own ask. (This
+        # harness feeds adam zero grads, so adam would carry no scale.)
+        strategy, before, population, after, key = _bundle_fire(
+            1, 0, menu=(SEPCMAES, CMAES)
+        )
+        _, key_ask = jr.split(key)
+        incoming = strategy.sub_optimizers[0]
+        bundle = _outgoing_bundle(strategy, before, 1)
+        assert float(bundle.conf_sigma) > CONF_ABSENT
+
+        written = incoming.transfer_write_fn(bundle, before.sub_states[0])
+        rows, expected = incoming.step_fn(None, written, key_ask)
+
+        assert not _trees_equal(written, before.sub_states[0])
+        assert _trees_equal(after.sub_states[0], expected)
+        assert _trees_equal(population, rows)
+
+    def test_layout_population_is_nan_padded_to_the_generation_width(self):
+        # sepcmaes (0) -> adam (1): no own ask, so the canonical layout
+        # at best_solution, one row for adam and NaN past it.
+        strategy, before, population, after, key = _bundle_fire(0, 1)
+        _, key_ask = jr.split(key)
+        incoming = strategy.sub_optimizers[1]
+        bundle = _outgoing_bundle(strategy, before, 0)
+        assert incoming.popsize == 1 < strategy.population_size
+
+        leaf = jax.tree.leaves(population)[0]
+        rows = incoming.handshake_population(
+            before.best_solution, normal_sampling, key_ask
+        )
+        np.testing.assert_array_equal(
+            np.asarray(leaf[:1]), np.asarray(jax.tree.leaves(rows)[0])
+        )
+        np.testing.assert_array_equal(
+            np.asarray(leaf[0]),
+            np.asarray(jax.tree.leaves(before.best_solution)[0]),
+        )
+        assert jnp.isnan(leaf[1:]).all()
+        # adam's writer is a no-op here, so its state half is covered by
+        # the simple_ga test below, not by this one.
+
+    def test_layout_puts_the_best_solution_last_and_writes_the_scale(self):
+        # sepcmaes (0) -> simple_ga (1): no own ask and popsize > 1, so
+        # the canonical best_one layout (draws first, best LAST -- not
+        # the legacy slot 0) and a writer that acts on the carried scale.
+        strategy, before, population, after, key = _bundle_fire(
+            0, 1, menu=(SEPCMAES, SIMPLE_GA)
+        )
+        _, key_ask = jr.split(key)
+        incoming = strategy.sub_optimizers[1]
+        assert not incoming.own_ask
+        assert incoming.opt_state_handshake == "continue"
+        assert incoming.popsize > 1
+        bundle = _outgoing_bundle(strategy, before, 0)
+
+        leaf = jax.tree.leaves(population)[0]
+        best = np.asarray(jax.tree.leaves(before.best_solution)[0])
+        np.testing.assert_array_equal(np.asarray(leaf[-1]), best)
+        assert not np.array_equal(np.asarray(leaf[0]), best)
+        rows = incoming.handshake_population(
+            before.best_solution, normal_sampling, key_ask
+        )
+        n = incoming.popsize
+        assert _trees_equal(jax.tree.map(lambda a: a[:n], population), rows)
+
+        written = incoming.transfer_write_fn(bundle, before.sub_states[1])
+        assert not _trees_equal(written, before.sub_states[1])
+        assert _trees_equal(after.sub_states[1], written)
+
+    def test_lbfgs_is_reset_around_the_best_solution(self):
+        # sepcmaes (0) -> lbfgs (1). lbfgs's state never moves while it
+        # is inactive, so perturb it: a reset is then observable.
+        def perturb_lbfgs(state):
+            bumped = jax.tree.map(
+                lambda a: a + 1 if jnp.issubdtype(a.dtype, jnp.number) else a,
+                state.sub_states[1],
+            )
+            return eqx.tree_at(lambda s: s.sub_states[1], state, bumped)
+
+        strategy, before, population, after, key = _bundle_fire(
+            0, 1, menu=(SEPCMAES, LBFGS), prep=perturb_lbfgs
+        )
+        key_reset, _ = jr.split(key)
+        incoming = strategy.sub_optimizers[1]
+        assert incoming.opt_state_handshake == "reset"
+        bundle = _outgoing_bundle(strategy, before, 0)
+
+        expected = incoming.transfer_write_fn(
+            bundle, incoming.init_fn(before.best_solution, key_reset)
+        )
+        assert _trees_equal(after.sub_states[1], expected)
+        assert not _trees_equal(after.sub_states[1], before.sub_states[1])
+        leaf = jax.tree.leaves(population)[0]
+        np.testing.assert_array_equal(
+            np.asarray(leaf[0]),
+            np.asarray(jax.tree.leaves(before.best_solution)[0]),
+        )
+        assert jnp.isnan(leaf[1:]).all()
+
+    def test_reselecting_stage0_is_the_plain_ask(self):
+        # A fire that keeps sepcmaes hands nothing over: identical to
+        # the legacy mode, which also skips the handshake here.
+        _, _, bundle_pop, bundle_state, _ = _bundle_fire(0, 0)
+        _, _, legacy_pop, legacy_state, _ = _bundle_fire(
+            0, 0, mode="legacy_reset"
+        )
+        assert _trees_equal(bundle_pop, legacy_pop)
+        assert _trees_equal(bundle_state, legacy_state)
+
+    def test_an_outgoing_optimizer_without_a_reader_carries_no_scale(self):
+        # cma_es (1) -> sepcmaes (0) with cma_es's reader removed: the
+        # bundle carries location only (CONF_ABSENT): sepcmaes's writer
+        # still re-centres on x but folds in no scale, unlike with the
+        # reader in place.
+        readers = {}
+
+        def drop_reader(strategy):
+            readers["cma_es"] = strategy.sub_optimizers[1].transfer_read_fn
+            return eqx.tree_at(
+                lambda s: s.sub_optimizers[1],
+                strategy,
+                dataclasses.replace(
+                    strategy.sub_optimizers[1], transfer_read_fn=None
+                ),
+            )
+
+        strategy, before, population, after, key = _bundle_fire(
+            1, 0, menu=(SEPCMAES, CMAES), edit_strategy=drop_reader
+        )
+        _, key_ask = jr.split(key)
+        incoming = strategy.sub_optimizers[0]
+
+        absent = TransferBundle.absent(
+            before.best_solution, before.best_fitness
+        )
+        assert float(absent.conf_sigma) == CONF_ABSENT
+        rows, expected = incoming.step_fn(
+            None,
+            incoming.transfer_write_fn(absent, before.sub_states[0]),
+            key_ask,
+        )
+        assert _trees_equal(after.sub_states[0], expected)
+        assert _trees_equal(population, rows)
+
+        # Non-vacuous: the scale cma_es would have carried changes it.
+        sigma, conf = readers["cma_es"](before.sub_states[1])
+        assert float(conf) > CONF_ABSENT
+        carried = incoming.transfer_write_fn(
+            TransferBundle(
+                x=before.best_solution,
+                f=before.best_fitness,
+                sigma=sigma,
+                conf_sigma=conf,
+            ),
+            before.sub_states[0],
+        )
+        _, with_scale = incoming.step_fn(None, carried, key_ask)
+        assert not _trees_equal(expected, with_scale)
