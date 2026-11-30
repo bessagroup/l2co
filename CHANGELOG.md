@@ -5,7 +5,10 @@ All notable changes to L2CO will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.1.0] - 2026-11-30
+
+> **Breaking for the l2co meta-optimizer** (despite the minor version):
+> its budget now counts evaluations, not iterations. See *Changed*.
 
 ### Added
 
@@ -64,6 +67,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `DataLoader.create_run_strategy` (one picked run of one schedule per
   task, as a new schedule). Plots draw it as a black dotted line with star
   markers, labelled "Best of N random (per task)" (#118).
+- **A style and label for the per-task, per-cost VBS oracle**
+  (`vbs_budget`) in ERTD plots (#135), for l2co_experiments' fourth
+  oracle reference.
+
+### Changed
+
+- **The l2co meta-optimizer switches and stops by evaluations** (#130,
+  issue #128, `docs/adr/0029`). **Breaking:** the factory reads
+  `budget_fn(task=task)` as B *evaluations*, not iterations, so
+  `partial(fixed_budget, budget=N)` now gives an N-evaluation run. Stage 1
+  fires at the first ask once `round(t*B)` evaluations are spent, and the
+  run stops at B (OR-ed with the step's own stop). L-BFGS is billed one
+  evaluation per line-search trial, so stored l2co checkpoints
+  (`l2co_20260827_*`) and stored l2co L-BFGS fevals are not comparable
+  with 2.0.x. The public `l2co_population_strategy` stays
+  generation-based.
+- **Policy schedules take their budget from `evaluation_budget`** (#129,
+  issue #127). `evaluation_budget` accepts and ignores a keyword-only
+  `optimizer=`. `evaluations_based_on_dimensionality` still raises
+  `TypeError` for a schedule, now pointing at `evaluation_budget`. A
+  schedule cell is accepted by the databank when each run stopped at B:
+  the step that first reached its final fevals F started below B and
+  `B <= F`.
+
+### Fixed
+
+- **`opt_state_handshake` is forwarded from an l2co step to the
+  strategy** (#133), so an L2CO step configured with `"bundle"` really
+  deploys with the bundle handshake.
+- **Scripted and random rl2co schedules pass the stop-at-B budget check**
+  in the databank (#134). Before, every cell of the fixed schedules was
+  refused at store write.
+- **CI covers the DE ports and MLSL added to l2co-optimizers 0.6.0**
+  (#131). The bridge tests build the new optimizers with what they need,
+  and plot colours include them. l2co now requires
+  `l2co-optimizers>=0.6.0` and `l2co-tasks>=0.6.0`.
 
 ## [2.0.1] - 2026-11-08
 
