@@ -77,6 +77,7 @@ class TestTable:
             "neldermead",
             "lbfgsb",
             "slsqp",
+            "trustconstr",
         }
         for name in resets:
             assert HANDSHAKE_POLICY[name].population == "best", name

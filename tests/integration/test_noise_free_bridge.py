@@ -204,7 +204,22 @@ def test_rollout_export_carries_the_noise_free_series():
     )
 
 
-@pytest.mark.parametrize("name", ["slsqp", "trustconstr"])
+# Which scipy entries run whole is l2co-optimizers' call: ``slsqp`` and
+# ``trustconstr`` leave ``PLAIN_RUN_OPTIMIZERS`` when they are stepped
+# (its ADRs 0011 and 0013). ``cobyla`` always runs whole.
+_WHOLE_RUN_SCIPY = [
+    name
+    for name in ("cobyla", "slsqp", "trustconstr")
+    if name in lo.PLAIN_RUN_OPTIMIZERS
+]
+_STEPPED_SCIPY = [
+    name
+    for name in ("lbfgsb", "slsqp", "trustconstr")
+    if name not in lo.PLAIN_RUN_OPTIMIZERS
+]
+
+
+@pytest.mark.parametrize("name", _WHOLE_RUN_SCIPY)
 def test_whole_run_scipy_entry_refuses_a_noisy_task(name):
     """The whole-run scipy entries cannot record the series and say so."""
     wrapper = l2co.RolloutWrapper.init(
@@ -215,6 +230,16 @@ def test_whole_run_scipy_entry_refuses_a_noisy_task(name):
     )
     with pytest.raises(NotImplementedError, match="noise-free"):
         wrapper.batch_evaluate(key=jr.key(1), n_iterations=3)
+
+
+@pytest.mark.parametrize("name", _STEPPED_SCIPY)
+def test_stepped_scipy_entry_records_a_noisy_task(name):
+    """A scipy entry stepped one evaluation at a time runs on the shared
+    run loop, so it records the series like any bare optimizer."""
+    _, history = _rollout(lo.OptimizationStep(optimizer=name), _noisy_task())
+    ds = l2co.history_to_xarray_realizations(history)
+    assert OUTPUT_MIN_TRUE in ds
+    assert np.isfinite(ds[OUTPUT_MIN_TRUE].values).all()
 
 
 # ------------------------------------------------------------ init_run_state

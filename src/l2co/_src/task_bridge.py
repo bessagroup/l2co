@@ -357,10 +357,13 @@ def init_run_state(
     the inherited one and its step reports the population it asked for,
     so the series is the noise-free minimum over the rows its active
     sub-optimizer evaluated. The sub-optimizers inside it are not given
-    the noise-free loss and need none. The whole-run scipy entries
-    (``"slsqp"``, ``"trustconstr"``) cannot record the series and raise
-    ``NotImplementedError`` when run with it; noisy suites do not
-    schedule them.
+    the noise-free loss and need none. The scipy entries that run their
+    whole budget in one callback (those in
+    ``l2co_optimizers.PLAIN_RUN_OPTIMIZERS``, such as ``"cobyla"``)
+    cannot record the series and raise ``NotImplementedError`` when run
+    with it; noisy suites do not schedule them. The stepped ones
+    (``"lbfgsb"``, and ``"trustconstr"`` on a task without a box) record
+    it like any bare optimizer.
     """
     update_class = optimizer_mapping(optimizer.optimizer)(
         **optimizer.hyperparameters,
