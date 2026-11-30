@@ -198,6 +198,10 @@ HANDSHAKE_POLICY: dict[str, HandshakePolicy] = {
     "neldermead": HandshakePolicy("best", "reset"),
     "lbfgsb": HandshakePolicy("best", "reset"),
     "slsqp": HandshakePolicy("best", "reset"),
+    # trust-constr's JAX port (l2co-optimizers ADR 0013) keeps its
+    # iterate next to a BFGS (or exact) Hessian and a trust radius built
+    # around it; ``reset`` restarts both at the new point.
+    "trustconstr": HandshakePolicy("best", "reset"),
 }
 """Handshake policy per optimizer name, keyed as in the registry."""
 
