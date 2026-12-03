@@ -462,6 +462,19 @@ def _l2co_population_strategy(
         )
         for step in menu
     )
+    # This wrapper steps a gradient optimizer on ``population[0]`` only.
+    # A gradient entry with ``m > 1`` members (L-BFGS built with
+    # ``popsize`` m, the ``top_m`` warm start of ADR 0030) needs all
+    # ``m`` rows, which rl2co's scripted wrapper drives and this one
+    # does not.
+    for step, sub in zip(menu, sub_optimizers, strict=True):
+        if not sub.is_pop and sub.popsize > 1:
+            raise ValueError(
+                f"menu entry {step.name!r} is a gradient optimizer with "
+                f"popsize {sub.popsize}; the L2CO strategy wrapper drives "
+                f"one iterate per gradient optimizer. Drop its popsize "
+                f"hyperparameter."
+            )
     population_size = max(sub.popsize for sub in sub_optimizers)
     name_hashes_arr = jnp.array(
         [sub.name_hash for sub in sub_optimizers], dtype=int

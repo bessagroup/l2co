@@ -5,8 +5,10 @@ A strategy wrapper emits every population at one fixed width -- the
 single ``ask`` must return a single shape whichever optimizer is
 active. Only the active optimizer's own **evaluation width** carries
 real candidates, though: ``popsize`` rows for a population-based
-optimizer, one row (the iterate) for a gradient-based one. The
-remainder are **padding rows**, carried as ``NaN``.
+optimizer, and ``popsize`` iterates for a gradient-based one -- one
+row, except for the ``m`` parallel L-BFGS runs of the ``top_m`` warm
+start (ADR 0030), which have ``m``. The remainder are **padding
+rows**, carried as ``NaN``.
 
 :func:`menu_loss_and_grad` evaluates only the evaluation width. It
 builds one :func:`jax.lax.switch` branch per *distinct* ``(kind,
@@ -30,9 +32,12 @@ trace-and-compile time (~1.35x on that menu) and because
 :attr:`branches` is then an honest count of a menu's distinct
 evaluation shapes.
 
-**Gradient generations evaluate exactly one row.** That is the
-iterate, ``population[0]`` -- the only row any gradient sub-optimizer
-consumes. It also means the batched pass runs at width one, where XLA
+**Gradient generations evaluate exactly one row** for a gradient
+optimizer with one iterate, which is every menu entry but a ``top_m``
+L-BFGS. That row is the iterate, ``population[0]`` -- the only row
+such a sub-optimizer consumes. A gradient optimizer with ``m``
+members gets a loss and a gradient for rows ``[:m]``. One row also
+means the batched pass runs at width one, where XLA
 takes a degenerate-vmap code path whose gradient differs from the wide
 pass by 4.33e-06 relative. Widths of two and above are bit-identical to
 the wide pass; width one is not. Chosen knowingly: on the canonical
@@ -94,10 +99,12 @@ __status__ = "Stable"
 __all__ = ["GRAD_EVALUATION_WIDTH", "menu_loss_and_grad"]
 
 
-#: Rows a gradient-based sub-optimizer's generation evaluates. Only
-#: ``population[0]`` (the iterate) is ever consumed by a gradient step,
-#: so this is ``1``. See the module docstring on why widening it to
-#: ``2`` would restore bit-exactness with the pre-dispatch path.
+#: Rows a gradient-based sub-optimizer with one iterate evaluates. Only
+#: ``population[0]`` (the iterate) is consumed by such a step, so this
+#: is ``1``, which is also the ``popsize`` of such a ``SubOpt``. A
+#: gradient ``SubOpt`` with ``m`` members evaluates ``m`` rows instead;
+#: see :func:`_branch_table`. See the module docstring on why widening
+#: it to ``2`` would restore bit-exactness with the pre-dispatch path.
 GRAD_EVALUATION_WIDTH = 1
 
 
@@ -174,7 +181,10 @@ def _branch_table(
         if sub.is_pop:
             spec = ("pop", int(sub.popsize))
         else:
-            spec = ("grad", GRAD_EVALUATION_WIDTH)
+            # One row per member: ``GRAD_EVALUATION_WIDTH`` for every
+            # gradient optimizer with one iterate, ``m`` for ``m``
+            # parallel runs (ADR 0030).
+            spec = ("grad", max(GRAD_EVALUATION_WIDTH, int(sub.popsize)))
         if spec not in branches:
             branches.append(spec)
         menu_to_branch.append(branches.index(spec))
@@ -295,7 +305,7 @@ def menu_loss_and_grad(
             sample: dict,
             eval_keys: PRNGKeyArray,
         ) -> tuple[Array, PyTree]:
-            """Value+grad over the iterate only; tail rows ``NaN``."""
+            """Value+grad over the ``width`` iterates; tail rows ``NaN``."""
             rows = jax.tree.map(lambda p: p[:width], population)
             model = eqx.combine(rows, static)
             if pass_rng:

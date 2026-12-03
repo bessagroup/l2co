@@ -29,9 +29,13 @@ from l2co_optimizers import (
 from l2co._src.switching.menu_eval import (
     GRAD_EVALUATION_WIDTH,
 )
+from l2co import OptimizationStep
 from l2co.optimizers import (
+    HANDSHAKE_POLICY,
     SubOpt,
     menu_loss_and_grad,
+    normalized_optax_normal,
+    optstep_to_subopt,
 )
 
 #                                                          Authorship & Credits
@@ -348,3 +352,116 @@ def test_vmap_over_active_index_matches_per_lane_results():
         assert bool(
             jnp.allclose(grads_b.w[i], grads_i.w, rtol=1e-5, equal_nan=True)
         )
+
+
+#                                   Gradient optimizers with m members (0030)
+# =============================================================================
+
+MEMBERS = 3
+
+
+def test_grad_entry_with_members_gets_its_own_width():
+    """A gradient entry evaluates ``popsize`` rows, one per member."""
+    menu = (_sub(True, POPSIZE), _sub(False, 1), _sub(False, MEMBERS))
+    evaluate = _build(menu=menu)
+    assert evaluate.branches == (
+        ("pop", POPSIZE),
+        ("grad", 1),
+        ("grad", MEMBERS),
+    )
+    assert evaluate.menu_to_branch == (0, 1, 2)
+
+
+def test_grad_generation_with_members_reports_every_member():
+    """Loss and gradient for rows ``[:m]``, ``NaN`` beyond."""
+    menu = (_sub(True, POPSIZE), _sub(False, MEMBERS))
+    evaluate = _build(menu=menu)
+    pop, static = _split(_population(jr.key(1)))
+    keys = jr.split(jr.key(2), POPSIZE)
+
+    loss, grads = evaluate(jnp.array(1), pop, {}, keys)
+    ref_loss, ref_grads = vmapped_loss_and_grad(
+        eqx.combine(pop, static), _loss, {}
+    )
+
+    assert bool(jnp.all(jnp.isfinite(loss[:MEMBERS])))
+    assert bool(jnp.all(jnp.isnan(loss[MEMBERS:])))
+    assert bool(jnp.all(jnp.isnan(grads.w[MEMBERS:])))
+    # Dispatch changes the graph, so allow float32 ulps (ADR 0011).
+    assert jnp.allclose(loss[:MEMBERS], ref_loss[:MEMBERS], rtol=1e-6)
+    assert jnp.allclose(grads.w[:MEMBERS], ref_grads.w[:MEMBERS], rtol=1e-6)
+
+
+def test_population_size_must_cover_the_members():
+    """The generation width must cover a gradient entry's members too."""
+    with pytest.raises(ValueError, match="below the widest"):
+        _build(menu=(_sub(False, MEMBERS),), population_size=MEMBERS - 1)
+
+
+#                                              Existing menus keep their graph
+# =============================================================================
+
+
+def _gradient_names() -> list[str]:
+    """Every tabulated optimizer that unpacks into gradient parts."""
+    names = []
+    for name in sorted(HANDSHAKE_POLICY):
+        try:
+            sub = optstep_to_subopt(_menu_step(name), **_real_problem())
+        except ValueError:
+            continue
+        if not sub.is_pop:
+            names.append(name)
+    return names
+
+
+def _menu_step(name: str) -> OptimizationStep:
+    hyperparameters = (
+        {"learning_rate": 0.01} if name in normalized_optax_normal else {}
+    )
+    return OptimizationStep(optimizer=name, hyperparameters=hyperparameters)
+
+
+def _real_problem() -> dict:
+    return {
+        "model": jnp.zeros(DIM),
+        "loss_fn": lambda x, **_: jnp.sum(x**2),
+        "pass_rng": False,
+    }
+
+
+@pytest.mark.parametrize("name", _gradient_names())
+def test_every_gradient_optimizer_has_one_member(name):
+    """Without a ``popsize``, a gradient entry keeps the width-1 branch."""
+    sub = optstep_to_subopt(_menu_step(name), **_real_problem())
+    assert sub.popsize == GRAD_EVALUATION_WIDTH
+    assert _build(menu=(sub,), population_size=1).branches == (
+        ("grad", GRAD_EVALUATION_WIDTH),
+    )
+
+
+def test_canonical_menu_traces_the_same_graph():
+    """The real canonical menu traces what width-1 gradient entries do.
+
+    ``sepcmaes, adam, lbfgs, pso`` built by ``optstep_to_subopt``
+    against the same menu with every gradient entry fixed at
+    ``GRAD_EVALUATION_WIDTH``, the width every gradient entry had
+    before a ``SubOpt`` could carry members.
+    """
+    menu = tuple(
+        optstep_to_subopt(_menu_step(name), **_real_problem())
+        for name in ("sepcmaes", "adam", "lbfgs", "pso")
+    )
+    width = max(sub.popsize for sub in menu)
+    reference = tuple(
+        _sub(sub.is_pop, sub.popsize if sub.is_pop else GRAD_EVALUATION_WIDTH)
+        for sub in menu
+    )
+    pop, _ = _split(_population(jr.key(1), width))
+    keys = jr.split(jr.key(2), width)
+
+    def jaxpr(m):
+        evaluate = _build(menu=m, population_size=width)
+        return str(jax.make_jaxpr(evaluate)(jnp.array(1), pop, {}, keys))
+
+    assert jaxpr(menu) == jaxpr(reference)

@@ -276,6 +276,21 @@ class TestConstruction:
                 max_iterations=MAX_ITERATIONS,
             )
 
+    def test_rejects_gradient_entry_with_members(self):
+        # The wrapper steps a gradient optimizer on row 0 only, so m
+        # parallel L-BFGS runs (ADR 0030) are refused, not run wrong.
+        members = OptimizationStep(
+            optimizer="lbfgs", hyperparameters={"popsize": 3}
+        )
+        with pytest.raises(ValueError, match="popsize 3"):
+            l2co_population_strategy(
+                model=_make_model(0, 0, menu=(SEPCMAES, members)),
+                task=_task(),
+                sampler=normal_sampling,
+                t=T,
+                max_iterations=MAX_ITERATIONS,
+            )
+
     def test_rejects_logit_head_menu_mismatch(self):
         model = _make_model(0, 0)
         wide_mlp = MLP.init(
