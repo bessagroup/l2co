@@ -8,6 +8,8 @@
 * ``handshake`` -- :func:`switch_handshake`, the three steps that hand
   control to one incoming ``SubOpt``: reset or continue, fold the
   carried scale in, produce the population.
+* ``warm_start`` -- the warm-start variants for a switch into L-BFGS
+  (ADR 0030): their names, validation and the shared helpers.
 * ``menu_eval`` -- menu-dispatched loss evaluation that spends only the
   active optimizer's evaluation width (ADR 0011).
 
