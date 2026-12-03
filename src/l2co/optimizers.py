@@ -38,6 +38,10 @@ Owned by l2co:
   ``population_best_one``: which handshake an optimizer gets when
   control passes to it. The single source of truth shared by the rl2co
   environment and both deployment wrappers (ADR 0009).
+* **Warm starts** -- ``WARM_STARTS``, ``DEFAULT_WARM_START``,
+  ``validate_warm_start``, ``warm_start_for``, ``warm_start_suffix`` and
+  the helpers ``warm_start_point`` / ``top_m_population``: where L-BFGS
+  starts after a switch, selected per row (ADR 0030).
 * **Menu evaluation** -- ``menu_loss_and_grad``, the menu-dispatched
   evaluator that spends only the *active* optimizer's evaluation width
   instead of the menu-wide generation width (ADR 0011).
@@ -130,6 +134,17 @@ from l2co._src.switching.sub_optimizer import (
     optstep_to_subopt,
     pop_sub_optimizer,
 )
+from l2co._src.switching.warm_start import (
+    DEFAULT_WARM_START,
+    DEFAULT_WARM_START_M,
+    WARM_START_TARGETS,
+    WARM_STARTS,
+    top_m_population,
+    validate_warm_start,
+    warm_start_for,
+    warm_start_point,
+    warm_start_suffix,
+)
 from l2co._src.task_bridge import (
     meta_optimizers,
     optimizer_mapping,
@@ -137,6 +152,15 @@ from l2co._src.task_bridge import (
 )
 
 __all__ = [
+    "warm_start_suffix",
+    "warm_start_point",
+    "warm_start_for",
+    "validate_warm_start",
+    "top_m_population",
+    "WARM_START_TARGETS",
+    "WARM_STARTS",
+    "DEFAULT_WARM_START_M",
+    "DEFAULT_WARM_START",
     "AskFunction",
     "CONF_ABSENT",
     "CONF_ESTIMATED",
