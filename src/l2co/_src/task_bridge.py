@@ -308,6 +308,7 @@ def init_run_state(
     key: PRNGKeyArray,
     *,
     record_noise_free: bool = False,
+    record_step_size: bool = False,
 ) -> RunState:
     """Build the :class:`~l2co_optimizers.RunState` for one optimizer on
     one task.
@@ -334,6 +335,11 @@ def init_run_state(
         structure once a part carries the series.
         :class:`~l2co.optimization.RolloutWrapper`, which dataset
         generation runs through, turns it on.
+    record_step_size : bool, optional
+        Record the optimizer's search scale after every step
+        (``HistoryState.step_size``; ADR 0030), read with its
+        ``transfer_read_fn``: NaN where it has none or reports no
+        confidence. Off by default, so a history keeps its structure.
 
     Returns
     -------
@@ -376,6 +382,8 @@ def init_run_state(
         true_loss = noise_free_loss(task)
         if true_loss is not None:
             update_class = update_class.with_true_loss_fn(true_loss)
+    if record_step_size:
+        update_class = update_class.with_record_step_size(True)
     return RunState.init(
         update_class,
         model=task.model,

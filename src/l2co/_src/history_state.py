@@ -39,6 +39,7 @@ from l2co._src.naming import (
     OUTPUT_STD,
     REALIZATION,
     SCHEDULE,
+    STEP_SIZE,
     TASK_ID,
     TASK_LABELS,
     UPDATE_STEP,
@@ -75,6 +76,19 @@ def _noise_free_series(
     return {OUTPUT_MIN_TRUE: wrap(history_state.output_min_true)}
 
 
+def _step_size_series(
+    history_state: HistoryState, wrap: Callable[[jax.Array], xr.DataArray]
+) -> dict[str, xr.DataArray]:
+    """``{STEP_SIZE: ...}`` for a run that recorded it, else ``{}``.
+
+    A run without ``record_step_size`` gets no variable, so its export
+    stays what it was (ADR 0030).
+    """
+    if history_state.step_size is None:
+        return {}
+    return {STEP_SIZE: wrap(history_state.step_size)}
+
+
 def history_to_xarray(
     history_state: HistoryState, budget_steps: int | None = None
 ) -> xr.Dataset:
@@ -102,7 +116,9 @@ def history_to_xarray(
         Dataset containing the history with appropriate
         coordinates. A run on a noisy task (``output_min_true`` set)
         also carries ``output_min_true``, the lowest noise-free loss
-        per step, next to the observed ``output_min``.
+        per step, next to the observed ``output_min``. A run made with
+        ``record_step_size`` also carries ``step_size``, the optimizer's
+        search scale after each step (ADR 0030).
 
     Notes
     -----
@@ -130,6 +146,7 @@ def history_to_xarray(
             FEVALS: _wrap(fevals_cumsum),
             ITERATIONS: _wrap(iterations_cumsum),
             **_noise_free_series(history_state, _wrap),
+            **_step_size_series(history_state, _wrap),
         }
     )
 
@@ -158,8 +175,8 @@ def history_to_xarray_realizations(
     xr.Dataset
         Dataset containing histories for all realizations, with
         dims ``(REALIZATION, BUDGET, OUTPUT_DIM)``. A run on a noisy
-        task also carries ``output_min_true``, as
-        :func:`history_to_xarray`.
+        task also carries ``output_min_true``, and a run made with
+        ``record_step_size`` ``step_size``, as :func:`history_to_xarray`.
 
     Notes
     -----
@@ -196,6 +213,7 @@ def history_to_xarray_realizations(
             FEVALS: _wrap(fevals_cumsum),
             ITERATIONS: _wrap(iterations_cumsum),
             **_noise_free_series(history_state, _wrap),
+            **_step_size_series(history_state, _wrap),
         }
     ).assign_coords({REALIZATION: list(range(n_realizations))})
 

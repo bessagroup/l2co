@@ -73,6 +73,11 @@ class RunOptimization(DataGenerator):
     save_input_parameters : bool, optional
         Whether to save the history of input parameters in the output
         xarray, by default False.
+    record_step_size : bool, optional
+        Whether every run also records the optimizer's search scale after
+        each step, stored as ``step_size`` in the loss history (ADR
+        0030), by default False. Turn it on for a whole dataset or not at
+        all: a databank dump refuses runs that disagree on it.
 
     Methods
     -------
@@ -107,6 +112,7 @@ class RunOptimization(DataGenerator):
         clear_jax_cache: bool = True,
         verbose: bool = False,
         save_input_parameters: bool = False,
+        record_step_size: bool = False,
     ):
         self.sampler = sampler
         self.budget_fn = budget_fn
@@ -115,6 +121,7 @@ class RunOptimization(DataGenerator):
         self.clear_jax_cache = clear_jax_cache
         self.verbose = verbose
         self.save_input_parameters = save_input_parameters
+        self.record_step_size = record_step_size
 
     def execute(
         self,
@@ -222,6 +229,7 @@ class RunOptimization(DataGenerator):
             sampler=self.sampler,
             key=key,
             verbose=self.verbose,
+            record_step_size=getattr(self, "record_step_size", False),
         )
 
         # After init, so an evaluation budget knows what one iteration
