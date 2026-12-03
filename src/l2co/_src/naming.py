@@ -36,6 +36,11 @@ OUTPUT_MIN = "output_min"
 # observed one) for a run on a noisy task; absent for a noise-free task.
 # Noisy tasks are scored on it (docs/adr/0024).
 OUTPUT_MIN_TRUE = "output_min_true"
+# The optimizer's search scale after each step, as its transfer reader
+# reports it (RMS per-coordinate sampling std for a sampler, RMS step
+# length for a stepper); NaN where it reports none. Present only for a
+# run made with ``record_step_size`` (docs/adr/0030).
+STEP_SIZE = "step_size"
 OPT_STEPS = "opt_steps"
 UPDATE_STEP = "update_step"
 TASK_LABELS = "task_labels"

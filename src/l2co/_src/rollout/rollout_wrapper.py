@@ -53,6 +53,7 @@ class RolloutWrapper(eqx.Module):
         sampler: Callable,
         key: PRNGKeyArray,
         verbose: float = False,
+        record_step_size: bool = False,
     ) -> RolloutWrapper:
         """Create a RolloutWrapper from an optimizer and task.
 
@@ -75,6 +76,10 @@ class RolloutWrapper(eqx.Module):
             Random key for initialization.
         verbose : float, optional
             Whether to print progress, by default False.
+        record_step_size : bool, optional
+            Also record the optimizer's search scale after every step
+            (``step_size``; see :func:`~l2co.optimization.init_run_state`
+            and ADR 0030), by default False.
 
         Returns
         -------
@@ -82,7 +87,11 @@ class RolloutWrapper(eqx.Module):
             Initialized rollout wrapper.
         """
         run_state = init_run_state(
-            optimizer, task, key, record_noise_free=True
+            optimizer,
+            task,
+            key,
+            record_noise_free=True,
+            record_step_size=record_step_size,
         )
 
         dataset = task.loaded_dataset

@@ -80,6 +80,7 @@ from l2co.naming import (
     PROVENANCE,
     REALIZATION,
     SCHEDULE,
+    STEP_SIZE,
     SUCCESS,
     TARGET,
     TARGET_VALUE,
@@ -118,6 +119,7 @@ _LOSS_DIMS = frozenset((TASK_ID, SCHEDULE, REALIZATION, OUTPUT_DIM, BUDGET))
 _EXPECTED_DIMS: dict[str, frozenset[str]] = {
     **{v: _LOSS_DIMS for v in _LOSS_VARS},
     OUTPUT_MIN_TRUE: _LOSS_DIMS,
+    STEP_SIZE: _LOSS_DIMS,
     SUCCESS: frozenset((TASK_ID, SCHEDULE, REALIZATION, OUTPUT_DIM, TARGET)),
     COST: frozenset(
         (TASK_ID, SCHEDULE, REALIZATION, OUTPUT_DIM, TARGET, METRIC)
@@ -139,8 +141,10 @@ _OPTIONAL_VARS = frozenset((PROVENANCE, IN_TRAINING))
 # Variables a store has only when its data calls for them: the
 # noise-free series, present iff the store holds a noisy task (ADR
 # 0024), and the per-task evaluation budget, present iff the dump was
-# given one (ADR 0027). Absent is silent; present, their dims are checked.
-_CONDITIONAL_VARS = frozenset((OUTPUT_MIN_TRUE, EVALUATION_BUDGET))
+# given one (ADR 0027), and the step-size series, present iff the runs
+# recorded it (ADR 0030). Absent is silent; present, their dims are
+# checked.
+_CONDITIONAL_VARS = frozenset((OUTPUT_MIN_TRUE, EVALUATION_BUDGET, STEP_SIZE))
 
 # Display caps so a badly broken store still yields a readable summary.
 _MAX_FINDINGS_SHOWN = 50

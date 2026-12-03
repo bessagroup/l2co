@@ -146,6 +146,7 @@ from l2co.naming import (
     OUTPUT_MIN_TRUE,
     PROVENANCE,
     SCHEDULE,
+    STEP_SIZE,
     TARGET_VALUE,
     TASK_ID,
     TASK_LABELS,
@@ -741,6 +742,7 @@ def _records_for_task(
     budget_steps: int,
     rawroot: Path,
     evaluation_budget: int | None = None,
+    step_size_expected: bool | None = None,
 ) -> tuple[xr.Dataset, dict[int, OptimizationStep], dict, dict, dict]:
     """Build one task's records and write its raw loss histories.
 
@@ -772,6 +774,7 @@ def _records_for_task(
         easiest_quantile,
         existing_targets=existing_targets,
         evaluation_budget=evaluation_budget,
+        step_size_expected=step_size_expected,
     )
 
     loss_interp: dict[int, xr.Dataset] = {}
@@ -1722,6 +1725,7 @@ def _dump_task_runs(runs: list, plan: DumpPlan) -> list[xr.Dataset]:
                 if plan.evaluation_budget is None
                 else plan.evaluation_budget[task.hash]
             ),
+            step_size_expected=STEP_SIZE in plan.var_names,
         )
         ti = plan.taskids.index(task.hash)
         sched_payload: dict[str, dict[str, str]] = {}

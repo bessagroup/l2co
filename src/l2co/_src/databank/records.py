@@ -67,6 +67,7 @@ from l2co.naming import (
     OUTPUT_MIN_TRUE,
     PROVENANCE,
     SCHEDULE,
+    STEP_SIZE,
     TARGET_VALUE,
     TASK_ID,
     TASK_LABELS,
@@ -572,12 +573,58 @@ def _check_noise_free_series(
         )
 
 
+def _check_step_size_series(
+    task: Task,
+    ds_by_step: dict[OptimizationStep, xr.Dataset],
+    expected: bool | None = None,
+) -> None:
+    """Refuse a task whose runs disagree on the step-size series.
+
+    ``step_size`` (ADR 0030) is recorded for a whole dataset or not at
+    all (``RunOptimization(record_step_size=...)``). Every schedule of
+    a task must carry it or none, and with ``expected`` (whether the
+    store being written has the variable) the task must match the
+    store: the store's variables come from its template cell, so a run
+    with the series would meet a store without the variable, and a run
+    without it would leave its cells of the variable NaN, which reads
+    the same as "the optimizer reports no scale".
+
+    Raises
+    ------
+    ValueError
+        On either mismatch, naming the schedules concerned.
+    """
+    carrying = sorted(
+        step.name for step, ds in ds_by_step.items() if STEP_SIZE in ds
+    )
+    if carrying and len(carrying) != len(ds_by_step):
+        lacking = sorted(
+            step.name for step in ds_by_step if step.name not in carrying
+        )
+        raise ValueError(
+            f"task {task.hash}: the step-size series '{STEP_SIZE}' is on "
+            f"schedules {carrying} but not on {lacking}. Record it for "
+            "the whole dataset or not at all "
+            "(RunOptimization(record_step_size=...); see l2co ADR 0030)."
+        )
+    if expected is not None and bool(carrying) != expected:
+        has = "has" if expected else "has no"
+        runs = "do not carry" if expected else "carry"
+        raise ValueError(
+            f"task {task.hash}: the store {has} the step-size series "
+            f"'{STEP_SIZE}' but this task's runs {runs} it. Dump runs "
+            "made with one record_step_size setting into one store "
+            "(see l2co ADR 0030)."
+        )
+
+
 def _build_task_records(
     task: Task,
     ds_by_step: dict[OptimizationStep, xr.Dataset],
     easiest_quantile: float,
     existing_targets: np.ndarray | None = None,
     evaluation_budget: int | None = None,
+    step_size_expected: bool | None = None,
 ) -> tuple[
     xr.Dataset,
     dict[int, xr.Dataset],
@@ -615,6 +662,10 @@ def _build_task_records(
         (:func:`l2co._src.performance.calculate_ert`) and ``task_ds``
         carries it. The breach check still reads every point. ``None``
         (default): no check, no cut, no variable.
+    step_size_expected : bool or None, optional
+        Whether the store being written has the step-size series; the
+        task's runs must match (:func:`_check_step_size_series`).
+        ``None`` (default): only checks that the schedules agree.
 
     Returns
     -------
@@ -648,7 +699,9 @@ def _build_task_records(
         dump-time admissibility backstop (the evaluation pipeline
         should have failed fast much earlier). Also when the task's
         runs would be scored on mixed series (see
-        :func:`_check_noise_free_series`), and when a cell does not
+        :func:`_check_noise_free_series`), when they disagree on the
+        step-size series (:func:`_check_step_size_series`), and when a
+        cell does not
         match ``evaluation_budget``.
     """
     for step, ds in ds_by_step.items():
@@ -665,6 +718,7 @@ def _build_task_records(
             )
 
     _check_noise_free_series(task, ds_by_step)
+    _check_step_size_series(task, ds_by_step, step_size_expected)
     if evaluation_budget is not None:
         _check_cell_budgets(task, ds_by_step, int(evaluation_budget))
 
