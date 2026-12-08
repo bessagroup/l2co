@@ -184,6 +184,14 @@ class SubOpt(eqx.Module):
         :func:`~l2co_optimizers.read_warm_start_absent` (a NaN mean and
         a diagonal of ones), which is what every optimizer but a
         distribution ES reports.
+    warm_write_fn : Callable | None
+        ``warm_write_fn(bundle, sub_state, key, s0) -> sub_state`` --
+        this sub-optimizer's ``warm`` writer (l2co-optimizers ADR 0016),
+        which :func:`~l2co._src.switching.warm.warm_handshake` calls on
+        a ``warm`` switch (ADR 0031). Copied from the parts by
+        :func:`optstep_to_subopt`. ``None`` (the default, for a
+        hand-built adapter) makes the applier fall back to
+        :attr:`transfer_write_fn` on the sanitized bundle.
     fevals_fn : Callable | None
         ``fevals_fn(sub_state_before, sub_state_after) -> Array`` — the
         function evaluations one step of this sub-optimizer actually
@@ -213,6 +221,7 @@ class SubOpt(eqx.Module):
     warm_start_read_fn: Callable = eqx.field(
         static=True, default=read_warm_start_absent
     )
+    warm_write_fn: Callable | None = eqx.field(static=True, default=None)
 
     @property
     def fevals_bound(self) -> int:
@@ -357,6 +366,7 @@ def grad_sub_optimizer(
     transfer_write_fn: Callable | None = None,
     popsize: int = 1,
     warm_start_read_fn: Callable = read_warm_start_absent,
+    warm_write_fn: Callable | None = None,
 ) -> SubOpt:
     """Wrap an optax gradient transformation as a ``SubOpt``.
 
@@ -383,10 +393,14 @@ def grad_sub_optimizer(
         :func:`l2co_optimizers.optimizer_parts` builds L-BFGS with
         ``popsize`` m), and ``transfer_read_fn`` is the single-member
         reader: it is reduced over the members by
-        :func:`per_member_reader`.
+        :func:`per_member_reader`. A ``warm_write_fn`` is dropped for
+        ``m > 1``: it is a single-member writer, and no consumer drives
+        ``warm`` on members yet.
     warm_start_read_fn : Callable, optional
         See :attr:`SubOpt.warm_start_read_fn`. Defaults to
         :func:`~l2co_optimizers.read_warm_start_absent`.
+    warm_write_fn : Callable | None, optional
+        See :attr:`SubOpt.warm_write_fn`. Defaults to ``None``.
 
     Returns
     -------
@@ -403,6 +417,8 @@ def grad_sub_optimizer(
         raise ValueError(f"popsize must be at least 1, got {popsize}")
     if popsize > 1 and transfer_read_fn is not None:
         transfer_read_fn = per_member_reader(transfer_read_fn)
+    if popsize > 1:
+        warm_write_fn = None
 
     def init_fn(params: PyTree, key: PRNGKeyArray) -> PyTree:
         """Initialise the optax transform's internal state.
@@ -483,6 +499,7 @@ def grad_sub_optimizer(
         transfer_read_fn=transfer_read_fn,
         transfer_write_fn=transfer_write_fn,
         warm_start_read_fn=warm_start_read_fn,
+        warm_write_fn=warm_write_fn,
     )
 
 
@@ -500,6 +517,7 @@ def pop_sub_optimizer(
     transfer_write_fn: Callable | None = None,
     own_ask: bool = False,
     warm_start_read_fn: Callable = read_warm_start_absent,
+    warm_write_fn: Callable | None = None,
 ) -> SubOpt:
     """Wrap an evosax-style ``(init, ask, tell)`` triple as a ``SubOpt``.
 
@@ -529,6 +547,8 @@ def pop_sub_optimizer(
     warm_start_read_fn : Callable, optional
         See :attr:`SubOpt.warm_start_read_fn`. Defaults to
         :func:`~l2co_optimizers.read_warm_start_absent`.
+    warm_write_fn : Callable | None, optional
+        See :attr:`SubOpt.warm_write_fn`. Defaults to ``None``.
 
     Returns
     -------
@@ -550,6 +570,7 @@ def pop_sub_optimizer(
         transfer_write_fn=transfer_write_fn,
         own_ask=own_ask,
         warm_start_read_fn=warm_start_read_fn,
+        warm_write_fn=warm_write_fn,
     )
 
 
@@ -616,6 +637,7 @@ def optstep_to_subopt(
             transfer_write_fn=parts.transfer_write_fn,
             popsize=parts.popsize,
             warm_start_read_fn=parts.warm_start_read_fn,
+            warm_write_fn=parts.warm_write_fn,
         )
     return pop_sub_optimizer(
         init_fn=parts.init_fn,
@@ -630,4 +652,5 @@ def optstep_to_subopt(
         transfer_write_fn=parts.transfer_write_fn,
         own_ask=parts.own_ask,
         warm_start_read_fn=parts.warm_start_read_fn,
+        warm_write_fn=parts.warm_write_fn,
     )

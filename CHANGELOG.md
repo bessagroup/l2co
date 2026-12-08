@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now counts as a switch (a same-optimizer restart, implemented in
   rl2co). `validate_transfer_mode` returns the mode's current name.
 
+### Added
+
+- **The `warm` builder and applier** (#135, `docs/adr/0031`), in
+  `l2co.optimizers`: `WarmRecord` (the slots the run fills: the
+  gradient at the best point, a window of the last `4K` evaluations
+  for the archive, and the last two gradient centres for the secant
+  pair), `warm_archive_size` (`K`), `build_warm_bundle`, `warm_scale`
+  and `sampler_scale` (the clamp's `s0`) and `warm_handshake` (the
+  applier). `SubOpt` carries the optimizer's `warm_write_fn`
+  (l2co-optimizers ADR 0016). Needs l2co-optimizers with PR #99.
+
 ### Deprecated
 
 - **The transfer mode name `"none"`** (#134). It validates as `"cold"`
