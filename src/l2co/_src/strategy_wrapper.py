@@ -131,6 +131,14 @@ from l2co._src.switching.handshake_policy import (
     validate_transfer_mode,
 )
 from l2co._src.switching.sub_optimizer import SubOpt, optstep_to_subopt
+from l2co._src.switching.warm import (
+    WarmRecord,
+    build_warm_bundle,
+    sampler_scale,
+    warm_archive_size,
+    warm_handshake,
+    warm_scale,
+)
 from l2co._src.task_bridge import refuse_constraints
 from l2co._src.tree_utils import traj_and_stair
 from l2co._src.validation import budget_grid_coordinates
@@ -209,6 +217,15 @@ class State(eqx.Module):
         active in it (so an L-BFGS step counts its line-search trials,
         ``docs/adr/0010``). The unevaluated initial population at
         ``init`` costs nothing.
+    warm_record : WarmRecord | None
+        The run-filled ``warm`` slots (``docs/adr/0031``), updated in
+        every ``tell``. ``None`` unless the strategy was built with
+        ``transfer_mode="warm"``, so a ``full`` state has the same
+        leaves as before.
+    warm_s0 : Float[Array, " n_opt"] | None
+        Each menu entry's init scale ``s0`` for the ``warm`` sigma
+        clamp, read at :meth:`~_L2COPopulationStrategy.init`. ``None``
+        unless ``transfer_mode="warm"``.
     """
 
     population: PyTree
@@ -222,6 +239,8 @@ class State(eqx.Module):
     best_solution: PyTree
     best_fitness: Float[Array, ""]
     total_fevals: Int[Array, ""]
+    warm_record: WarmRecord | None = None
+    warm_s0: Float[Array, " n_opt"] | None = None
 
 
 def _nan_safe_argmin(fitness: Float[Array, " n"]) -> Int[Array, ""]:
@@ -309,9 +328,18 @@ def l2co_population_strategy(
     transfer_mode : str, optional
         Switch-level transfer mode of the stage-1 fire, one of
         :data:`~l2co._src.switching.handshake_policy.TRANSFER_MODES`.
-        Only ``"full"`` (default) is supported here: the cold
-        ``"cold"`` mode (formerly ``"none"``) is implemented in the
-        rl2co environment only (``docs/adr/0028``) and raises.
+        ``"full"`` (default) is the handshake that
+        ``opt_state_handshake`` selects, unchanged. ``"warm"`` hands
+        over the ``warm`` transfer state through the shared applier
+        :func:`~l2co._src.switching.warm.warm_handshake`
+        (``docs/adr/0031``): the run records the gradient at the best
+        point, an archive of good points and the last secant pair, and
+        the fire builds the bundle from them. ``opt_state_handshake``
+        then says only which receivers are reset: ``"legacy_reset"``
+        resets every receiver, ``"per_optimizer"`` and ``"bundle"`` the
+        ones ``HANDSHAKE_POLICY`` resets. The population is the
+        applier's. ``"cold"`` (formerly ``"none"``) is implemented in
+        the rl2co environment only (``docs/adr/0028``) and raises.
 
     Returns
     -------
@@ -382,11 +410,12 @@ def _l2co_population_strategy(
             f"got {opt_state_handshake!r}"
         )
     mode = validate_transfer_mode(transfer_mode)
-    if mode != "full":
+    if mode == "cold":
         raise NotImplementedError(
             f"transfer_mode={mode!r} is not supported by the l2co "
             f"strategy wrapper: a cold switch is implemented in the rl2co "
-            f"environment only (docs/adr/0028). Use transfer_mode='full'."
+            f"environment only (docs/adr/0028). Use transfer_mode='full' "
+            f"or 'warm'."
         )
 
     menu: tuple[OptimizationStep, ...] = tuple(model.stage1_model.optimizers)
@@ -478,6 +507,9 @@ def _l2co_population_strategy(
                 f"hyperparameter."
             )
     population_size = max(sub.popsize for sub in sub_optimizers)
+    archive_size = warm_archive_size(
+        menu, [sub.popsize for sub in sub_optimizers]
+    )
     name_hashes_arr = jnp.array(
         [sub.name_hash for sub in sub_optimizers], dtype=int
     )
@@ -535,6 +567,8 @@ def _l2co_population_strategy(
         opt_state_handshake=opt_state_handshake,
         switch_fevals=switch_fevals,
         stage1_history_length=stage1_history_length,
+        transfer_mode=mode,
+        warm_archive_size=archive_size,
     )
 
 
@@ -598,6 +632,12 @@ class _L2COPopulationStrategy(eqx.Module):
         generations recorded so far, nearest-neighbour and evenly, onto
         this many points, the length of the stage-1 training histories
         cut at ``t`` (``docs/adr/0029``).
+    transfer_mode : str
+        Static. ``"full"`` (default) or ``"warm"``; see the factory.
+    warm_archive_size : int
+        Static. ``K`` (:func:`~l2co._src.switching.warm.
+        warm_archive_size`), the number of archive rows a ``warm``
+        fire hands over. Unused under ``"full"``.
     """
 
     stage1_model: Stage1Model
@@ -613,6 +653,8 @@ class _L2COPopulationStrategy(eqx.Module):
     opt_state_handshake: str = eqx.field(static=True, default="legacy_reset")
     switch_fevals: int | None = eqx.field(static=True, default=None)
     stage1_history_length: int | None = eqx.field(static=True, default=None)
+    transfer_mode: str = eqx.field(static=True, default="full")
+    warm_archive_size: int = eqx.field(static=True, default=1)
 
     @property
     def n_opt(self) -> int:
@@ -696,6 +738,31 @@ class _L2COPopulationStrategy(eqx.Module):
             for sub, k in zip(self.sub_optimizers, init_keys, strict=True)
         )
 
+        warm_record = warm_s0 = None
+        if self.transfer_mode == "warm":
+            # ``fold_in`` leaves ``init_keys`` as under ``full``, so the
+            # sub-optimizers start from the same states.
+            run_scale = sampler_scale(
+                self.sampler, jr.fold_in(key, self.n_opt), best_candidate
+            )
+            warm_s0 = jnp.stack(
+                [
+                    warm_scale(sub, sub_state, run_scale)
+                    for sub, sub_state in zip(
+                        self.sub_optimizers, sub_states, strict=True
+                    )
+                ]
+            )
+            warm_record = WarmRecord.init(
+                best_candidate, self.warm_archive_size
+            ).tell(
+                population,
+                fitness,
+                None,
+                improved=jnp.isfinite(best_fitness),
+                best_index=best_idx,
+            )
+
         return State(
             population=population,
             fitness=fitness,
@@ -708,6 +775,8 @@ class _L2COPopulationStrategy(eqx.Module):
             best_solution=best_candidate,
             best_fitness=best_fitness,
             total_fevals=jnp.array(0, dtype=int),
+            warm_record=warm_record,
+            warm_s0=warm_s0,
         )
 
     # ---------- helpers -------------------------------------------------
@@ -1071,7 +1140,11 @@ class _L2COPopulationStrategy(eqx.Module):
         return jax.lax.switch(state.active_opt_idx, branches, state)
 
     def _bundle_handshake(
-        self, state: State, key_reset: PRNGKeyArray, key_ask: PRNGKeyArray
+        self,
+        state: State,
+        key_reset: PRNGKeyArray,
+        key_ask: PRNGKeyArray,
+        warm: bool = False,
     ) -> tuple[PyTree, State]:
         """Hand over to the incoming optimizer the way rl2co does.
 
@@ -1093,6 +1166,16 @@ class _L2COPopulationStrategy(eqx.Module):
             Key for a reset's ``init_fn``.
         key_ask : PRNGKeyArray
             Key for the own ``ask`` or the layout's draws.
+        warm : bool, optional
+            Static. Hand over the ``warm`` transfer state instead
+            (``transfer_mode="warm"``, ``docs/adr/0031``): the bundle
+            gains the run-filled slots of ``state.warm_record``
+            (:func:`~l2co._src.switching.warm.build_warm_bundle`) and
+            the shared applier
+            :func:`~l2co._src.switching.warm.warm_handshake` replaces
+            :func:`~l2co._src.switching.handshake.switch_handshake`.
+            Under ``opt_state_handshake="legacy_reset"`` it resets every
+            receiver.
 
         Returns
         -------
@@ -1101,19 +1184,35 @@ class _L2COPopulationStrategy(eqx.Module):
             :attr:`population_size`.
         """
         bundle = self._read_bundle(state)
+        if warm:
+            bundle = build_warm_bundle(bundle, state.warm_record)
 
         def make_branch(i: int):
             sub_i = self.sub_optimizers[i]
 
             def branch(state: State) -> tuple[PyTree, State]:
-                new_sub_state, rows = switch_handshake(
-                    sub_i,
-                    state.sub_states[i],
-                    bundle,
-                    self.sampler,
-                    key_reset,
-                    key_ask,
-                )
+                if warm:
+                    new_sub_state, rows = warm_handshake(
+                        sub_i,
+                        state.sub_states[i],
+                        bundle,
+                        state.warm_s0[i],
+                        self.sampler,
+                        key_reset,
+                        key_ask,
+                        force_reset=(
+                            self.opt_state_handshake == "legacy_reset"
+                        ),
+                    )
+                else:
+                    new_sub_state, rows = switch_handshake(
+                        sub_i,
+                        state.sub_states[i],
+                        bundle,
+                        self.sampler,
+                        key_reset,
+                        key_ask,
+                    )
                 population = jax.tree.map(
                     lambda r: (
                         jnp.full(
@@ -1286,6 +1385,69 @@ class _L2COPopulationStrategy(eqx.Module):
         branches = tuple(make_branch(i) for i in range(self.n_opt))
         return jax.lax.switch(state.active_opt_idx, branches, state)
 
+    def _record_warm(
+        self,
+        state: State,
+        population: PyTree,
+        fitness: Float[Array, " population_size"],
+        grads: PyTree | None,
+    ) -> State:
+        """Update the run-filled ``warm`` slots with one generation.
+
+        Runs before :meth:`_update_best`, with its rule (the
+        generation's NaN-safe minimum beats ``best_fitness``), so the
+        record's ``g_best`` belongs to the best point the state keeps.
+        A gradient generation passes ``grads``: its gradient at
+        ``population[0]`` is the step's centre and gradient for the
+        secant pair. A population generation passes none, so its best
+        point carries no gradient and the pair is absent across it.
+
+        Parameters
+        ----------
+        state : State
+            Pre-update state.
+        population : PyTree
+            Candidates from the last :meth:`ask`.
+        fitness : Float[Array, " population_size"]
+            Per-candidate losses.
+        grads : PyTree | None
+            Per-candidate gradients, as passed to :meth:`tell`.
+
+        Returns
+        -------
+        State
+            State with ``warm_record`` updated.
+        """
+        is_pop = jnp.asarray([sub.is_pop for sub in self.sub_optimizers])
+        gradient_step = jnp.logical_not(is_pop[state.active_opt_idx])
+        if grads is None:
+            step_grads = None
+        else:
+            step_grads = jax.tree.map(
+                lambda g: jnp.where(
+                    gradient_step, jnp.asarray(g, dtype=float), jnp.nan
+                ),
+                grads,
+            )
+        safe = jnp.where(jnp.isnan(fitness), jnp.inf, fitness)
+        best_index = jnp.argmin(safe)
+        improved = safe[best_index] < state.best_fitness
+        record = state.warm_record.tell(
+            population,
+            fitness,
+            step_grads,
+            improved=improved,
+            best_index=best_index,
+        )
+        centre = jax.tree.map(lambda x: x[0], population)
+        centre_grad = (
+            None
+            if step_grads is None
+            else jax.tree.map(lambda g: g[0], step_grads)
+        )
+        record = record.move_centre(centre, centre_grad)
+        return eqx.tree_at(lambda s: s.warm_record, state, record)
+
     def _billed_fevals(self, before: State, after: State) -> Int[Array, ""]:
         """Evaluations one ``tell`` spent, billed by the active sub-opt.
 
@@ -1329,7 +1491,9 @@ class _L2COPopulationStrategy(eqx.Module):
         fire the incoming sub-optimizer's state is reset around the
         best-so-far and the emitted population is the ``best_one``
         handshake (under ``opt_state_handshake="bundle"``,
-        :meth:`_bundle_handshake` instead); a fire that re-selects the
+        :meth:`_bundle_handshake` instead; under
+        ``transfer_mode="warm"``, its ``warm`` variant); a fire that
+        re-selects the
         stage-0 optimizer, and
         every other generation, dispatches the active sub-optimizer's
         own ``ask``.
@@ -1373,6 +1537,15 @@ class _L2COPopulationStrategy(eqx.Module):
         do_handshake = jnp.logical_and(
             do_fire, state.active_opt_idx != self.stage0_idx
         )
+        if self.transfer_mode == "warm":
+            return jax.lax.cond(
+                do_handshake,
+                lambda s: self._bundle_handshake(
+                    s, key_reset, key_ask, warm=True
+                ),
+                lambda s: self._ask_dispatch(s, key_ask),
+                state,
+            )
         if self.opt_state_handshake == "bundle":
             return jax.lax.cond(
                 do_handshake,
@@ -1444,6 +1617,8 @@ class _L2COPopulationStrategy(eqx.Module):
             ``best_fitness``, ``active_opt_idx``, and ``fired``.
         """
         state = self._push_trajectory_entry(state, fitness)
+        if self.transfer_mode == "warm":
+            state = self._record_warm(state, population, fitness, grads)
         state = self._update_best(state, population, fitness)
         before = state
         state = self._tell_dispatch(

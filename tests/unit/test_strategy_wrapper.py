@@ -48,7 +48,13 @@ from l2co._src.strategy_wrapper import (
     l2co_population_strategy,
 )
 from l2co.models import MLP, LSTM_Encoder
-from l2co.optimizers import CONF_ABSENT, TransferBundle, grad_sub_optimizer
+from l2co.optimizers import (
+    CONF_ABSENT,
+    TransferBundle,
+    build_warm_bundle,
+    grad_sub_optimizer,
+    warm_handshake,
+)
 from l2co.sampling import normal_sampling
 
 MAX_ITERATIONS = 8
@@ -1407,3 +1413,285 @@ class TestBundleHandshake:
         )
         _, with_scale = incoming.step_fn(None, carried, key_ask)
         assert not _trees_equal(expected, with_scale)
+
+
+#                                             Transfer modes (docs/adr/0031)
+# =============================================================================
+
+DE = OptimizationStep(optimizer="differential_evolution")
+
+
+def _bridge_run(
+    stage0_idx,
+    stage1_idx,
+    opt_state_handshake="legacy_reset",
+    menu=MENU,
+    generations=MAX_ITERATIONS,
+    **mode,
+):
+    """Run the bridge's ask-eval-tell loop on the real task, jitted.
+
+    Returns the strategy, the final carry and the stacked history.
+    """
+    task = _task()
+    strategy = l2co_population_strategy(
+        model=_make_model(stage0_idx, stage1_idx, menu),
+        task=task,
+        sampler=normal_sampling,
+        t=T,
+        max_iterations=generations,
+        opt_state_handshake=opt_state_handshake,
+        **mode,
+    )
+    _, static = eqx.partition(task.model, eqx.is_inexact_array)
+    init_fn, step_fn = l2co_population_based_fn(
+        strategy=strategy,
+        static=static,
+        loss_fn=task.loss_fn,
+        bounded=(None, None),
+        pass_rng=task.pass_rng,
+    )
+    template = eqx.filter(task.model, eqx.is_inexact_array)
+    population = normal_sampling(jr.key(0), template, strategy.population_size)
+    state = init_fn(population, jr.key(1))
+    carry, history = jax.lax.scan(
+        lambda c, _: step_fn(c, {}),
+        (population, state, jr.key(2)),
+        None,
+        length=generations,
+    )
+    return strategy, carry, history
+
+
+def _digest(carry, history) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    leaves = jax.tree.leaves(
+        (carry[0], carry[1], history.loss, history.params)
+    )
+    for leaf in leaves:
+        array = np.asarray(leaf)
+        digest.update(str(array.dtype).encode())
+        digest.update(array.tobytes())
+    return digest.hexdigest()[:16]
+
+
+class TestFullIsByteIdentical:
+    """``full`` reproduces the trajectories from before ``warm`` existed.
+
+    The digests hash every leaf of the final carry and the history of an
+    eight-generation bridge run. They were taken from commit 2d495d3,
+    the parent of the ``warm`` change, with the locked jax (0.8.0) on
+    x86-64 CPU. A jax upgrade that changes the numbers needs new
+    digests from that commit, not from this one.
+    """
+
+    @pytest.mark.parametrize(
+        "stage0_idx,stage1_idx,handshake,digest",
+        [
+            (0, 1, "legacy_reset", "d394b796aa3e42b5"),
+            (1, 0, "legacy_reset", "f006abc1d78622d7"),
+            (1, 0, "per_optimizer", "59e83ab1039adfa5"),
+            (1, 0, "bundle", "e9581a81e72a38ec"),
+        ],
+    )
+    def test_full_matches_the_pre_warm_digest(
+        self, stage0_idx, stage1_idx, handshake, digest
+    ):
+        _, carry, history = _bridge_run(stage0_idx, stage1_idx, handshake)
+        assert _digest(carry, history) == digest
+        _, carry, history = _bridge_run(
+            stage0_idx, stage1_idx, handshake, transfer_mode="full"
+        )
+        assert _digest(carry, history) == digest
+
+    def test_a_full_state_has_no_warm_leaves(self):
+        strategy, (_, state, _), _ = _bridge_run(1, 0)
+        assert strategy.transfer_mode == "full"
+        assert state.warm_record is None and state.warm_s0 is None
+
+
+class TestWarmTransferMode:
+    def test_warm_is_accepted_and_the_state_carries_the_record(self):
+        strategy, (_, state, _), _ = _bridge_run(1, 0, transfer_mode="warm")
+        assert strategy.transfer_mode == "warm"
+        # K = the largest popsize of (sepcmaes, adam); no SHADE.
+        assert strategy.warm_archive_size == strategy.population_size
+        assert state.warm_s0.shape == (strategy.n_opt,)
+        assert bool(jnp.all(jnp.isfinite(state.warm_s0)))
+        assert int(jnp.sum(jnp.isfinite(state.warm_record.window_f))) > 0
+
+    def test_gradient_generations_fill_g_best_and_the_secant_pair(self):
+        # Stage 0 is adam (index 1) for the first four generations;
+        # t = 1 keeps it running, so the record holds adam's run only.
+        task = _task()
+        strategy = l2co_population_strategy(
+            model=_make_model(1, 0),
+            task=task,
+            sampler=normal_sampling,
+            t=1.0,
+            max_iterations=4,
+            transfer_mode="warm",
+        )
+        n = strategy.population_size
+        _, state = _initial_state(strategy)
+        for g in range(3):
+            population, state = strategy.ask(
+                jr.key(10 + g), state, strategy.default_params
+            )
+            point = jax.tree.map(lambda x: x[0], population)
+            loss, grad = jax.value_and_grad(lambda p: jnp.sum((p - 1.0) ** 2))(
+                point
+            )
+            fitness = jnp.full((n,), jnp.nan).at[0].set(LOSS_BASE + loss)
+            grads = jax.tree.map(
+                lambda g_: jnp.zeros((n, *g_.shape)).at[0].set(g_), grad
+            )
+            state, _ = strategy.tell(
+                jr.key(20 + g),
+                population,
+                fitness,
+                state,
+                strategy.default_params,
+                grads=grads,
+            )
+        record = state.warm_record
+        assert bool(jnp.all(jnp.isfinite(record.g_best)))
+        s, y = record.secant_pair()
+        assert bool(jnp.all(jnp.isfinite(s))) and bool(
+            jnp.all(jnp.isfinite(y))
+        )
+        # Only row 0 of each gradient generation is an evaluation.
+        assert int(jnp.sum(jnp.isfinite(record.window_f))) == 3
+
+    def test_population_generations_leave_g_best_absent(self):
+        _, (_, state, _), _ = _bridge_run(0, 0, transfer_mode="warm")
+        assert bool(jnp.all(jnp.isnan(state.warm_record.g_best)))
+
+    def test_the_fire_seeds_de_from_the_best_point_and_the_archive(self):
+        # sepcmaes (0) -> differential evolution (1).
+        menu = (SEPCMAES, DE)
+        strategy, before, population, after, key = _bundle_fire(
+            0, 1, menu=menu, mode="per_optimizer", edit_strategy=_warm
+        )
+        key_reset, key_ask = jr.split(key)
+        incoming = strategy.sub_optimizers[1]
+        bundle = build_warm_bundle(
+            _outgoing_bundle(strategy, before, 0), before.warm_record
+        )
+        expected_state, expected_rows = warm_handshake(
+            incoming,
+            before.sub_states[1],
+            bundle,
+            before.warm_s0[1],
+            normal_sampling,
+            key_reset,
+            key_ask,
+        )
+        rows = population[: incoming.popsize]
+        # The firing ask compiles its branches, the hand-built call does
+        # not: fill rows can differ in the last bit.
+        _assert_trees_close(rows, expected_rows)
+        _assert_trees_close(after.sub_states[1], expected_state)
+        np.testing.assert_array_equal(rows[0], before.best_solution)
+        assert bool(jnp.all(jnp.isnan(population[incoming.popsize :])))
+
+    def test_legacy_reset_resets_a_continue_receiver(self):
+        # adam (1) -> sepcmaes (0): sepcmaes continues under its policy,
+        # and only legacy_reset re-initialises it around the best point.
+        def nudge(state):
+            # Give sepcmaes a state of its own, which only a reset
+            # replaces: its never-run init state equals a fresh one.
+            sub_states = list(state.sub_states)
+            sub_states[0] = jax.tree.map(
+                lambda x: x + 0.25
+                if jnp.issubdtype(x.dtype, jnp.floating)
+                else x,
+                sub_states[0],
+            )
+            return eqx.tree_at(
+                lambda s: s.sub_states, state, tuple(sub_states)
+            )
+
+        def fire(mode):
+            return _bundle_fire(
+                1, 0, mode=mode, prep=nudge, edit_strategy=_warm
+            )
+
+        strategy, before, _, after, key = fire("legacy_reset")
+        key_reset, key_ask = jr.split(key)
+        bundle = build_warm_bundle(
+            _outgoing_bundle(strategy, before, 1), before.warm_record
+        )
+        expected, _ = warm_handshake(
+            strategy.sub_optimizers[0],
+            before.sub_states[0],
+            bundle,
+            before.warm_s0[0],
+            normal_sampling,
+            key_reset,
+            key_ask,
+            force_reset=True,
+        )
+        assert _trees_equal(after.sub_states[0], expected)
+        _, _, _, per_optimizer, _ = fire("per_optimizer")
+        assert not _trees_equal(per_optimizer.sub_states[0], expected)
+
+    def test_reselecting_stage0_is_the_plain_ask(self):
+        # No switch, no handover: the same population and states as
+        # under full.
+        _, _, warm_population_, warm_after, _ = _bundle_fire(
+            0, 0, mode="per_optimizer", edit_strategy=_warm
+        )
+        _, _, full_population, full_after, _ = _bundle_fire(
+            0, 0, mode="per_optimizer"
+        )
+        assert _trees_equal(warm_population_, full_population)
+        assert _trees_equal(warm_after.sub_states, full_after.sub_states)
+
+    def test_the_warm_bridge_runs_to_finite_losses(self):
+        _, (_, state, _), history = _bridge_run(
+            1, 0, "bundle", transfer_mode="warm"
+        )
+        assert bool(state.fired)
+        assert bool(jnp.isfinite(state.best_fitness))
+        assert int(jnp.sum(jnp.isfinite(history.loss))) > 0
+
+
+def _warm(strategy):
+    """Rebuild a strategy under ``transfer_mode="warm"``."""
+    return dataclasses.replace(strategy, transfer_mode="warm")
+
+
+def _assert_trees_close(a, b):
+    for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True):
+        x, y = np.asarray(x), np.asarray(y)
+        if np.issubdtype(x.dtype, np.inexact):
+            np.testing.assert_allclose(x, y, rtol=1e-6, atol=1e-12)
+        else:
+            np.testing.assert_array_equal(x, y)
+
+
+class TestMetaOptimizerGuardsTheMode:
+    @pytest.mark.parametrize("mode", ["cold", "warm", "none"])
+    def test_any_mode_but_full_raises(self, mode):
+        # The factory used to drop transfer_mode with the rest of the
+        # unknown hyperparameters and run full without a word.
+        current = "cold" if mode == "none" else mode
+        with pytest.raises(NotImplementedError, match=repr(current)):
+            TestBridge._factory(
+                _task(), budget_fn=lambda *, task: 8, transfer_mode=mode
+            )
+
+    def test_full_is_accepted(self):
+        update_class = TestBridge._factory(
+            _task(), budget_fn=lambda *, task: 8, transfer_mode="full"
+        )
+        assert update_class.hash == 1234
+
+    def test_an_unknown_mode_is_a_value_error(self):
+        with pytest.raises(ValueError, match="transfer mode"):
+            TestBridge._factory(
+                _task(), budget_fn=lambda *, task: 8, transfer_mode="hot"
+            )

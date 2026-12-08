@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `sampler_scale` (the clamp's `s0`) and `warm_handshake` (the
   applier). `SubOpt` carries the optimizer's `warm_write_fn`
   (l2co-optimizers ADR 0016). Needs l2co-optimizers with PR #99.
+- **`l2co_population_strategy(transfer_mode="warm")`** (#136). The
+  run records the `warm` slots in every `tell`, and a switching
+  stage-1 fire hands over through `warm_handshake`. `"cold"` is still
+  refused. `transfer_mode="full"` stays byte-identical: a test pins
+  digests taken from the code before this change.
+
+### Fixed
+
+- **`L2COUpdateClass.l2co_population_update` no longer drops
+  `transfer_mode`** (#136). It used to swallow the hyperparameter and
+  run `full`. It now raises `NotImplementedError` for any mode other
+  than `full`.
 
 ### Deprecated
 
