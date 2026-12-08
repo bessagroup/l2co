@@ -69,6 +69,9 @@ Re-exported from ``l2co-optimizers``:
   are properties of the optimizer, so they stay in ``l2co-optimizers``;
   the handshake policy above decides *which population* and *whether
   state survives*, this decides *what information crosses* (ADR 0013).
+  ``write_first_step`` belongs here too: the write behind the
+  ``sigma_step`` and ``diag_step`` warm starts, which sets the first
+  L-BFGS step after a switch from a bundle (ADR 0030).
 * **Built-ins** -- the ``normalized_optax_normal`` registry and
   ``shade_update`` / ``shade_popsize``. The other per-library factories,
   ``SHADE``, the L-BFGS building blocks and ``resolve_popsize`` are
@@ -111,6 +114,7 @@ from l2co_optimizers import (
     vmapped_loss,
     vmapped_loss_and_grad,
     vmapped_loss_with_rng,
+    write_first_step,
 )
 
 # Local
@@ -212,4 +216,5 @@ __all__ = [
     "vmapped_loss",
     "vmapped_loss_and_grad",
     "vmapped_loss_with_rng",
+    "write_first_step",
 ]

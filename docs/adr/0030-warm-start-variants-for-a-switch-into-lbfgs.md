@@ -108,6 +108,17 @@ effect on a run until the rl2co change lands.
   before it goes into `WARM_START_TARGETS`.
 - The l2co strategy wrapper and the rl2co training environment do not
   read `warm_start`. They keep today's handshake.
+- Update, 2026-12-03: l2co's switching layer now carries the parts the
+  variants need, so rl2co needs no stand-ins for them. `SubOpt` has a
+  `warm_start_read_fn`, copied from the optimizer's parts. An `lbfgs`
+  step with `popsize` m > 1 is a gradient `SubOpt` with `popsize` m:
+  its scale reader returns the RMS of the members that report a scale,
+  with the lowest confidence among them. `menu_loss_and_grad` evaluates
+  a gradient optimizer at its `popsize`, so each of the m members gets
+  a loss and a gradient. `write_first_step` is on `l2co.optimizers`.
+  Every menu without such a member keeps its graph. The l2co strategy
+  wrapper refuses a gradient entry with m > 1, because it steps one
+  iterate.
 
 ## Rejected
 

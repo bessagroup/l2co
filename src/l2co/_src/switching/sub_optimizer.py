@@ -39,15 +39,18 @@ from typing import Any
 
 # Third-party
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import optax
 from jaxtyping import Array, PRNGKeyArray, PyTree
 from l2co_optimizers import (
+    CONF_ABSENT,
     FAMILY_GRADIENT,
     GradientParts,
     LossFunction,
     OptimizationStep,
     optimizer_parts,
+    read_warm_start_absent,
     step_fevals,
 )
 
@@ -68,6 +71,7 @@ __all__ = [
     "SubOpt",
     "grad_sub_optimizer",
     "optstep_to_subopt",
+    "per_member_reader",
     "pop_sub_optimizer",
 ]
 
@@ -99,7 +103,13 @@ class SubOpt(eqx.Module):
         Python trace time to pick the ``lax.switch`` branch
         implementation for each sub-optimizer slot.
     popsize : int
-        Population size. ``1`` for gradient-based.
+        Population size. ``1`` for gradient-based, except for ``m``
+        independent runs of one gradient optimizer (L-BFGS built with
+        ``popsize`` ``m > 1``, the ``top_m`` warm start of ADR 0030):
+        then ``popsize`` is ``m``, ``init_fn`` and ``step_fn`` take a
+        leading member axis of ``m``, and :func:`menu_loss_and_grad
+        <l2co._src.switching.menu_eval.menu_loss_and_grad>` evaluates
+        ``m`` rows.
     name_hash : int
         Identifier written into ``HistoryState.update_step`` so the
         selection model can tell which optimizer produced each entry.
@@ -165,6 +175,15 @@ class SubOpt(eqx.Module):
     transfer_write_fn : Callable | None
         ``transfer_write_fn(bundle, sub_state) -> sub_state`` -- folds a
         carried scale into this sub-optimizer's own state.
+    warm_start_read_fn : Callable
+        ``warm_start_read_fn(sub_state, x) -> (mean, diag_scale)`` --
+        the search mean and the normalized diagonal shape a warm start
+        into L-BFGS reads (ADR 0030), in the structure of one solution
+        ``x``. Copied from the parts by :func:`optstep_to_subopt`, like
+        :attr:`transfer_read_fn`. Defaults to
+        :func:`~l2co_optimizers.read_warm_start_absent` (a NaN mean and
+        a diagonal of ones), which is what every optimizer but a
+        distribution ES reports.
     fevals_fn : Callable | None
         ``fevals_fn(sub_state_before, sub_state_after) -> Array`` — the
         function evaluations one step of this sub-optimizer actually
@@ -191,6 +210,9 @@ class SubOpt(eqx.Module):
     transfer_read_fn: Callable | None = eqx.field(static=True, default=None)
     transfer_write_fn: Callable | None = eqx.field(static=True, default=None)
     own_ask: bool = eqx.field(static=True, default=False)
+    warm_start_read_fn: Callable = eqx.field(
+        static=True, default=read_warm_start_absent
+    )
 
     @property
     def fevals_bound(self) -> int:
@@ -289,6 +311,41 @@ class SubOpt(eqx.Module):
         )
 
 
+def per_member_reader(read_fn: Callable) -> Callable:
+    """Reduce a single-member scale reader over a per-member state.
+
+    A switch out of ``m`` parallel runs of one gradient optimizer
+    carries one scale, and every reader in a :func:`jax.lax.switch`
+    must return the same scalars. The scale is the RMS of the members
+    that report one, and its confidence the lowest of theirs. With no
+    member reporting, the scale is ``0`` and the confidence
+    :data:`~l2co_optimizers.CONF_ABSENT`.
+
+    Parameters
+    ----------
+    read_fn : Callable
+        ``read_fn(sub_state) -> (sigma, conf)`` for one member.
+
+    Returns
+    -------
+    Callable
+        The same contract over a state with a leading member axis.
+    """
+
+    def read(sub_state: PyTree) -> tuple[Array, Array]:
+        sigma, conf = jax.vmap(read_fn)(sub_state)
+        present = (conf > CONF_ABSENT) & jnp.isfinite(sigma)
+        any_present = jnp.any(present)
+        n = jnp.maximum(jnp.sum(present), 1)
+        mean_sq = jnp.sum(jnp.where(present, sigma**2, 0.0)) / n
+        rms = jnp.where(any_present, jnp.sqrt(mean_sq), 0.0)
+        low = jnp.min(jnp.where(present, conf, jnp.inf))
+        low = jnp.where(any_present, low, CONF_ABSENT)
+        return rms.astype(sigma.dtype), low.astype(conf.dtype)
+
+    return read
+
+
 def grad_sub_optimizer(
     transform: optax.GradientTransformation,
     name_hash: int,
@@ -298,6 +355,8 @@ def grad_sub_optimizer(
     family: str = FAMILY_GRADIENT,
     transfer_read_fn: Callable | None = None,
     transfer_write_fn: Callable | None = None,
+    popsize: int = 1,
+    warm_start_read_fn: Callable = read_warm_start_absent,
 ) -> SubOpt:
     """Wrap an optax gradient transformation as a ``SubOpt``.
 
@@ -318,12 +377,32 @@ def grad_sub_optimizer(
         ``"continue"`` (default) or ``"reset"``; see
         :class:`SubOpt`. Defaulted so hand-built adapters keep the
         universal behaviour without opting in.
+    popsize : int, optional
+        Number of members. ``1`` (default) for one iterate. With
+        ``m > 1``, ``transform`` must run one state per member (as
+        :func:`l2co_optimizers.optimizer_parts` builds L-BFGS with
+        ``popsize`` m), and ``transfer_read_fn`` is the single-member
+        reader: it is reduced over the members by
+        :func:`per_member_reader`.
+    warm_start_read_fn : Callable, optional
+        See :attr:`SubOpt.warm_start_read_fn`. Defaults to
+        :func:`~l2co_optimizers.read_warm_start_absent`.
 
     Returns
     -------
     SubOpt
         Adapter ready to slot into a wrapper factory.
+
+    Raises
+    ------
+    ValueError
+        If ``popsize`` is below 1.
     """
+    popsize = int(popsize)
+    if popsize < 1:
+        raise ValueError(f"popsize must be at least 1, got {popsize}")
+    if popsize > 1 and transfer_read_fn is not None:
+        transfer_read_fn = per_member_reader(transfer_read_fn)
 
     def init_fn(params: PyTree, key: PRNGKeyArray) -> PyTree:
         """Initialise the optax transform's internal state.
@@ -386,7 +465,7 @@ def grad_sub_optimizer(
 
     return SubOpt(
         is_pop=False,
-        popsize=1,
+        popsize=popsize,
         name_hash=int(name_hash),
         init_fn=init_fn,
         step_fn=step_fn,
@@ -403,6 +482,7 @@ def grad_sub_optimizer(
         family=family,
         transfer_read_fn=transfer_read_fn,
         transfer_write_fn=transfer_write_fn,
+        warm_start_read_fn=warm_start_read_fn,
     )
 
 
@@ -419,6 +499,7 @@ def pop_sub_optimizer(
     transfer_read_fn: Callable | None = None,
     transfer_write_fn: Callable | None = None,
     own_ask: bool = False,
+    warm_start_read_fn: Callable = read_warm_start_absent,
 ) -> SubOpt:
     """Wrap an evosax-style ``(init, ask, tell)`` triple as a ``SubOpt``.
 
@@ -445,6 +526,9 @@ def pop_sub_optimizer(
         Whether a switch should draw this sub-optimizer's post-switch
         population from ``ask_fn`` instead of handing it a layout; see
         :class:`SubOpt`. Defaults to False.
+    warm_start_read_fn : Callable, optional
+        See :attr:`SubOpt.warm_start_read_fn`. Defaults to
+        :func:`~l2co_optimizers.read_warm_start_absent`.
 
     Returns
     -------
@@ -465,6 +549,7 @@ def pop_sub_optimizer(
         transfer_read_fn=transfer_read_fn,
         transfer_write_fn=transfer_write_fn,
         own_ask=own_ask,
+        warm_start_read_fn=warm_start_read_fn,
     )
 
 
@@ -485,7 +570,10 @@ def optstep_to_subopt(
     -- which resolves the name, popsize, family, transfer ports and the
     line-search feval bound, exactly as the ``UpdateClass`` factory
     would -- and attaches the handshake :func:`handshake_policy_for`
-    assigns it.
+    assigns it. The popsize of a gradient optimizer and the
+    warm-start reader come from the parts too: an ``'lbfgs'`` step
+    with ``popsize`` ``m > 1`` becomes a gradient ``SubOpt`` of
+    ``popsize`` m (ADR 0030).
 
     The parts path has no ``bounded`` channel and no per-evaluation-key
     channel, so ``'lbfgs'`` runs the stock line search here on every
@@ -526,6 +614,8 @@ def optstep_to_subopt(
             family=parts.family,
             transfer_read_fn=parts.transfer_read_fn,
             transfer_write_fn=parts.transfer_write_fn,
+            popsize=parts.popsize,
+            warm_start_read_fn=parts.warm_start_read_fn,
         )
     return pop_sub_optimizer(
         init_fn=parts.init_fn,
@@ -539,4 +629,5 @@ def optstep_to_subopt(
         transfer_read_fn=parts.transfer_read_fn,
         transfer_write_fn=parts.transfer_write_fn,
         own_ask=parts.own_ask,
+        warm_start_read_fn=parts.warm_start_read_fn,
     )
