@@ -4,6 +4,10 @@ status: accepted
 
 # A cold switch transfers nothing, and the switching layer decides it
 
+The cold mode was called `none` until ADR 0031. This record uses the
+current name, `cold`; `"none"` still validates, with a deprecation
+warning, for one release.
+
 Every switch today carries the incumbent to the incoming optimizer. The
 per-optimizer table (`HANDSHAKE_POLICY`, ADR 0009) only chooses *how*:
 the population is `best` or `best_one`, the internal state is `reset`
@@ -16,24 +20,24 @@ the explore/exploit head (rl2co#68).
 
 ## Decision
 
-**A switch has a transfer mode.** `TRANSFER_MODES = ("full", "none")`
+**A switch has a transfer mode.** `TRANSFER_MODES = ("full", "cold")`
 in `l2co._src.switching.handshake_policy`, next to
 `POPULATION_VARIANTS` and `OPT_STATE_VARIANTS`. `validate_transfer_mode`
 rejects any other name. `DEFAULT_TRANSFER_MODE` is `"full"`, and every
 caller that accepts a mode defaults to it. The mode is a tuple of string
 constants, like the table's variants, so a third mode would be an
-addition, not a breaking change. (No third mode is planned; see "Update
-2026-11-17" below.)
+addition, not a breaking change. (ADR 0031 adds `warm`, the third mode, and renames `none`
+to `cold`; see "Update 2026-12-08" below.)
 
 **The mode is orthogonal to the table.** The table is a property of the
 *optimizer*: can its state survive an iterate jump. The mode is a
 property of the *switch*: does anything cross it at all. `full` means
-"apply the table and the transfer ports exactly as before"; `none` means
+"apply the table and the transfer ports exactly as before"; `cold` means
 "apply neither".
 
 ### What "no transfer" means
 
-A `none` switch initialises the incoming optimizer **exactly as at the
+A `cold` switch initialises the incoming optimizer **exactly as at the
 start of a run**:
 
 - its own `init`, with its default hyperparameters and scale;
@@ -83,10 +87,10 @@ whose order is append-only so codes never change when a mode is added.
 If the rl2co change settles on a different shape, this section is
 updated with it.
 
-Wrappers that cannot start an optimizer cold refuse `none` rather than
+Wrappers that cannot start an optimizer cold refuse `cold` rather than
 run a full handshake. The l2co strategy wrapper fires stage 1 once; it
 accepts `transfer_mode` (default `"full"`) and raises
-`NotImplementedError` on `"none"` until a consumer needs a cold stage-1
+`NotImplementedError` on `"cold"` until a consumer needs a cold stage-1
 fire. The rl2co deployment wrappers (evosax, optax) live in rl2co and
 take the same guard in the rl2co change.
 
@@ -94,17 +98,18 @@ take the same guard in the rl2co change.
 
 - `full` is the default everywhere, so no existing trajectory changes.
 - A third mode is a new constant plus its implementation in the env;
-  callers that only pass `full` or `none` are unaffected.
-- The strategy wrapper refuses `none` at construction rather than
+  callers that only pass `full` or `cold` are unaffected.
+- The strategy wrapper refuses `cold` at construction rather than
   silently running a full handshake.
 
-## Update 2026-11-17: no third mode, and the bridges still need `none`
+## Update 2026-11-17: no third mode, and the bridges still need `cold`
 
 The rl2co#68 grilling
 (https://github.com/bessagroup/rl2co/issues/68#issuecomment-6945646737)
 settled the modes:
 
-- **`TRANSFER_MODES` stays `("full", "none")`.** `full` carries only the
+- **`TRANSFER_MODES` stays `("full", "cold")`.** (Superseded on
+  2026-12-08 by ADR 0031, which adds `warm`.) `full` carries only the
   best point and σ, because the transfer bundle holds no shape (ADR
   0013). A middle mode (σ only, or a fresh state at the best point) adds
   nothing: the hand-over of the best point and the width both measured
@@ -112,9 +117,24 @@ settled the modes:
   10/40D scripted oracle, 65 pairs at 10/40D, CUTEst near 100D and
   embedded BBOB at 256/1024D), so it is closed.
 - **A learned per-switch choice is deferred.** It is built only if fixed
-  always-`full` and always-`none` arms each win on some segment
+  always-`full` and always-`cold` arms each win on some segment
   (l2co_experiments#84).
 - **The rl2co deployment bridges still ignore `transfer_mode`,** so a
-  databank row configured with `none` silently runs `full`. Neither the
+  databank row configured with `cold` silently runs `full`. Neither the
   cold start nor the refusal described above has landed there yet.
   rl2co#84 tracks it.
+
+## Update 2026-12-08: `none` is now `cold`, and `warm` is the third mode
+
+ADR 0031 amends this record:
+
+- `TRANSFER_MODES` is `("full", "cold", "warm")`. `cold` is this
+  record's mode under its new name, and keeps code 1.
+  `validate_transfer_mode("none")` returns `"cold"` with a
+  `DeprecationWarning`, for one release.
+- `warm` hands over a richer transfer state than `full`
+  (plan `transfer-restart`, section 3).
+- A `cold` switch onto the running optimizer counts as a switch: it is
+  a same-optimizer restart. The rule above, that re-selecting the
+  running optimizer is never a switch, now holds for `full` and `warm`
+  only.

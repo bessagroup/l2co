@@ -122,6 +122,7 @@ from l2co._src.switching.handshake import switch_handshake
 from l2co._src.switching.handshake_policy import (
     DEFAULT_HANDSHAKE_POLICY,
     DEFAULT_TRANSFER_MODE,
+    DEPRECATED_TRANSFER_MODES,
     HANDSHAKE_POLICY,
     TRANSFER_MODES,
     HandshakePolicy,
@@ -171,6 +172,7 @@ __all__ = [
     "CONF_EXACT",
     "DEFAULT_HANDSHAKE_POLICY",
     "DEFAULT_TRANSFER_MODE",
+    "DEPRECATED_TRANSFER_MODES",
     "FAMILIES",
     "FAMILY_DISTRIBUTION",
     "FAMILY_GRADIENT",

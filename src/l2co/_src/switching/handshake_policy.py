@@ -53,6 +53,7 @@ their own strategy ``State``. Only the *decision* is shared there.
 # Standard
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 
 # Third-party
@@ -72,6 +73,7 @@ __status__ = "Stable"
 __all__ = [
     "DEFAULT_HANDSHAKE_POLICY",
     "DEFAULT_TRANSFER_MODE",
+    "DEPRECATED_TRANSFER_MODES",
     "HANDSHAKE_POLICY",
     "POPULATION_HANDSHAKES",
     "population_best",
@@ -128,21 +130,36 @@ class HandshakePolicy(eqx.Module):
 POPULATION_VARIANTS = ("best", "best_one")
 OPT_STATE_VARIANTS = ("reset", "continue")
 
-TRANSFER_MODES = ("full", "none")
-"""Switch-level transfer modes (``docs/adr/0028``).
+TRANSFER_MODES = ("full", "cold", "warm")
+"""Switch-level transfer modes (``docs/adr/0028``, ``docs/adr/0031``).
 
 Orthogonal to the per-optimizer :data:`HANDSHAKE_POLICY` table, which
 only says *how* a transfer is done. ``"full"`` -- today's handshake:
 the table's population and opt-state variants plus the transfer-port
-write. ``"none"`` -- a cold start: the incoming optimizer is
+write. ``"cold"`` -- a cold start: the incoming optimizer is
 initialised exactly as at the start of a run, from the run's sampler
-with a fresh key, and nothing of the outgoing run reaches it. A tuple
-of string constants, like :data:`POPULATION_VARIANTS`, so a later mode
-is an addition rather than a breaking change.
+with a fresh key, and nothing of the outgoing run reaches it. It was
+called ``"none"`` before ``docs/adr/0031``; that name is a deprecated
+alias (:data:`DEPRECATED_TRANSFER_MODES`). ``"warm"`` -- the richer
+transfer state of ``docs/adr/0031``: the ``full`` bundle plus the
+gradient at the best point, an archive of good points and the last
+secant pair, built by :func:`~l2co._src.switching.warm.build_warm_bundle`
+and applied by :func:`~l2co._src.switching.warm.warm_handshake`. A
+tuple of string constants, like :data:`POPULATION_VARIANTS`, so a
+later mode is an addition rather than a breaking change.
 
 The order is append-only: a mode's position is its integer code
 (:func:`transfer_mode_index`), which a traced per-switch argument
-carries. New modes go at the end so existing codes never change.
+carries. New modes go at the end so existing codes never change:
+``"cold"`` keeps code 1, the code ``"none"`` had.
+"""
+
+DEPRECATED_TRANSFER_MODES = {"none": "cold"}
+"""Old mode names that still validate, mapped to their current name.
+
+``"none"`` was the cold mode's name until ``docs/adr/0031``. It is
+accepted, with a :class:`DeprecationWarning`, for one release, so that
+stored rows and saved configurations still load. Remove it afterwards.
 """
 
 DEFAULT_TRANSFER_MODE = "full"
@@ -240,12 +257,16 @@ def validate_transfer_mode(mode: str) -> str:
     Parameters
     ----------
     mode : str
-        Candidate mode, spelled exactly as in :data:`TRANSFER_MODES`.
+        Candidate mode, spelled exactly as in :data:`TRANSFER_MODES`, or
+        a deprecated name from :data:`DEPRECATED_TRANSFER_MODES`.
 
     Returns
     -------
     str
-        ``mode`` unchanged, so a caller can validate inline.
+        The mode's current name: ``mode`` unchanged, or the name a
+        deprecated alias maps to (``"none"`` gives ``"cold"``). A caller
+        can validate inline and compare the result with a name in
+        :data:`TRANSFER_MODES`.
 
     Raises
     ------
@@ -253,7 +274,13 @@ def validate_transfer_mode(mode: str) -> str:
         If ``mode`` is not a ``str`` (for example a traced or array
         code); convert a name with :func:`transfer_mode_index` instead.
     ValueError
-        If ``mode`` is not one of :data:`TRANSFER_MODES`.
+        If ``mode`` is neither one of :data:`TRANSFER_MODES` nor a
+        deprecated alias.
+
+    Warns
+    -----
+    DeprecationWarning
+        If ``mode`` is a deprecated alias.
     """
     if not isinstance(mode, str):
         raise TypeError(
@@ -261,6 +288,15 @@ def validate_transfer_mode(mode: str) -> str:
             f"{type(mode).__name__}. A traced per-switch mode is an int "
             "code: build it from a name with transfer_mode_index."
         )
+    if mode in DEPRECATED_TRANSFER_MODES:
+        current = DEPRECATED_TRANSFER_MODES[mode]
+        warnings.warn(
+            f"transfer mode {mode!r} is deprecated; use {current!r} "
+            "(docs/adr/0031). The old name is accepted for one release.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return current
     if mode not in TRANSFER_MODES:
         valid = ", ".join(repr(m) for m in TRANSFER_MODES)
         raise ValueError(f"transfer mode must be one of {valid}; got {mode!r}")
@@ -276,12 +312,13 @@ def transfer_mode_index(mode: str) -> int:
     Parameters
     ----------
     mode : str
-        Mode name, spelled exactly as in :data:`TRANSFER_MODES`.
+        Mode name, spelled exactly as in :data:`TRANSFER_MODES`, or a
+        deprecated alias (``"none"`` gives the code of ``"cold"``).
 
     Returns
     -------
     int
-        ``TRANSFER_MODES.index(mode)``.
+        ``TRANSFER_MODES.index(mode)`` of the mode's current name.
 
     Raises
     ------

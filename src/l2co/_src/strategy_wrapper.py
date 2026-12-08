@@ -310,8 +310,8 @@ def l2co_population_strategy(
         Switch-level transfer mode of the stage-1 fire, one of
         :data:`~l2co._src.switching.handshake_policy.TRANSFER_MODES`.
         Only ``"full"`` (default) is supported here: the cold
-        ``"none"`` mode is implemented in the rl2co environment only
-        (``docs/adr/0028``) and raises.
+        ``"cold"`` mode (formerly ``"none"``) is implemented in the
+        rl2co environment only (``docs/adr/0028``) and raises.
 
     Returns
     -------
@@ -332,7 +332,8 @@ def l2co_population_strategy(
         transfer mode, or ``task`` has constraints: a strategy has no
         way to enforce them (l2co ADR 0020).
     NotImplementedError
-        If ``transfer_mode`` is ``"none"``.
+        If ``transfer_mode`` is ``"cold"`` (or its deprecated alias
+        ``"none"``).
     """
     refuse_constraints(task, "l2co_population_strategy")
     return _l2co_population_strategy(
@@ -380,9 +381,10 @@ def _l2co_population_strategy(
             f"opt_state_handshake must be one of {OPT_STATE_HANDSHAKES}; "
             f"got {opt_state_handshake!r}"
         )
-    if validate_transfer_mode(transfer_mode) != "full":
+    mode = validate_transfer_mode(transfer_mode)
+    if mode != "full":
         raise NotImplementedError(
-            f"transfer_mode={transfer_mode!r} is not supported by the l2co "
+            f"transfer_mode={mode!r} is not supported by the l2co "
             f"strategy wrapper: a cold switch is implemented in the rl2co "
             f"environment only (docs/adr/0028). Use transfer_mode='full'."
         )

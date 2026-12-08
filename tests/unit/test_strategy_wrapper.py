@@ -1059,18 +1059,19 @@ class TestOptStateHandshakeGate:
                 opt_state_handshake="reset_everything",
             )
 
-    def test_cold_transfer_mode_is_refused(self):
+    @pytest.mark.parametrize("mode", ["cold", "none"])
+    def test_cold_transfer_mode_is_refused(self, mode):
         # A cold switch (issue #117) is implemented in the rl2co env
         # only; this wrapper must refuse it rather than silently run a
-        # full handshake.
-        with pytest.raises(NotImplementedError, match="transfer_mode='none'"):
+        # full handshake. The deprecated name ``none`` is refused too.
+        with pytest.raises(NotImplementedError, match="transfer_mode='cold'"):
             l2co_population_strategy(
                 model=_make_model(0, 0),
                 task=_task(),
                 sampler=normal_sampling,
                 t=T,
                 max_iterations=MAX_ITERATIONS,
-                transfer_mode="none",
+                transfer_mode=mode,
             )
 
     def test_unknown_transfer_mode_is_rejected(self):
@@ -1081,7 +1082,7 @@ class TestOptStateHandshakeGate:
                 sampler=normal_sampling,
                 t=T,
                 max_iterations=MAX_ITERATIONS,
-                transfer_mode="cold",
+                transfer_mode="hot",
             )
 
     def _switching_fire(self, opt_state_handshake):

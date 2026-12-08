@@ -5,6 +5,23 @@ All notable changes to L2CO will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Transfer modes are `full`, `cold` and `warm`** (#134,
+  `docs/adr/0031`). `TRANSFER_MODES` is `("full", "cold", "warm")`.
+  `cold` is the former `none` and keeps code 1. `warm` is a new mode
+  with a richer transfer state. A cold switch onto the running optimizer
+  now counts as a switch (a same-optimizer restart, implemented in
+  rl2co). `validate_transfer_mode` returns the mode's current name.
+
+### Deprecated
+
+- **The transfer mode name `"none"`** (#134). It validates as `"cold"`
+  with a `DeprecationWarning` for one release
+  (`l2co.optimizers.DEPRECATED_TRANSFER_MODES`).
+
 ## [2.1.0] - 2026-11-30
 
 > **Breaking for the l2co meta-optimizer** (despite the minor version):
