@@ -194,7 +194,9 @@ def test_the_store_holds_the_series_and_verify_accepts_it(
 
 def test_a_store_without_the_series_is_unchanged(tmp_path, tasks, steps):
     _dump(tmp_path, _runs(tmp_path / "r", tasks[0], steps, lambda s: False))
-    assert STEP_SIZE not in load_databank_dataset(NAME, [s.name for s in steps], tmp_path)
+    assert STEP_SIZE not in load_databank_dataset(
+        NAME, [s.name for s in steps], tmp_path
+    )
 
 
 def test_a_task_whose_schedules_disagree_is_refused(tmp_path, tasks, steps):
@@ -219,4 +221,3 @@ def test_append_refuses_runs_with_another_setting(tmp_path, tasks, steps):
     runs = _runs(tmp_path / "r1", tasks[1], steps, lambda s: True)
     with pytest.raises(ValueError, match=STEP_SIZE):
         _dump(tmp_path, runs, mode="append")
-

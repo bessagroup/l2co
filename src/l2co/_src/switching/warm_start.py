@@ -103,8 +103,11 @@ def validate_warm_start(
     warm_start : str
         Candidate variant, spelled exactly as in :data:`WARM_STARTS`.
     transfer_mode : str, optional
-        The row's transfer mode. A cold switch (``"none"``) transfers
-        nothing, so it accepts only ``"best"``, which then has no effect.
+        The row's transfer mode. A cold switch (``"cold"``, formerly
+        ``"none"``) transfers nothing, so it accepts only ``"best"``,
+        which then has no effect. A ``"warm"`` switch hands over its own
+        transfer state (``docs/adr/0031``), so it too accepts only
+        ``"best"``: the ADR 0030 variants are defined against ``"full"``.
     m : int, optional
         Number of parallel runs for ``"top_m"``. Checked for every
         variant, so a bad value fails when the row is read and not when
@@ -123,7 +126,7 @@ def validate_warm_start(
     ValueError
         If ``warm_start`` is not one of :data:`WARM_STARTS`, if ``m`` is
         below 1, if ``transfer_mode`` is unknown, or if a non-default
-        variant meets ``transfer_mode="none"``.
+        variant meets a ``transfer_mode`` other than ``"full"``.
     """
     if not isinstance(warm_start, str):
         raise TypeError(
@@ -141,13 +144,19 @@ def validate_warm_start(
         )
     if m < 1:
         raise ValueError(f"warm_start_m must be at least 1; got {m}.")
-    if validate_transfer_mode(transfer_mode) == "none" and (
-        warm_start != DEFAULT_WARM_START
-    ):
+    mode = validate_transfer_mode(transfer_mode)
+    if mode == "cold" and warm_start != DEFAULT_WARM_START:
         raise ValueError(
             f"warm_start={warm_start!r} needs transfer_mode='full': a cold "
             "switch transfers nothing (docs/adr/0028), so there is no "
             "warm start to vary."
+        )
+    if mode == "warm" and warm_start != DEFAULT_WARM_START:
+        raise ValueError(
+            f"warm_start={warm_start!r} needs transfer_mode='full': a warm "
+            "switch hands over its own transfer state (docs/adr/0031), "
+            "and the warm-start variants (docs/adr/0030) are defined "
+            "against the full handshake only."
         )
     return warm_start
 

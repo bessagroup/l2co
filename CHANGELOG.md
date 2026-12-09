@@ -5,6 +5,46 @@ All notable changes to L2CO will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Transfer modes are `full`, `cold` and `warm`** (#134,
+  `docs/adr/0031`). `TRANSFER_MODES` is `("full", "cold", "warm")`.
+  `cold` is the former `none` and keeps code 1. `warm` is a new mode
+  with a richer transfer state. A cold switch onto the running optimizer
+  now counts as a switch (a same-optimizer restart, implemented in
+  rl2co). `validate_transfer_mode` returns the mode's current name.
+
+### Added
+
+- **The `warm` builder and applier** (#135, `docs/adr/0031`), in
+  `l2co.optimizers`: `WarmRecord` (the slots the run fills: the
+  gradient at the best point, a window of the last `4K` evaluations
+  for the archive, and the last two gradient centres for the secant
+  pair), `warm_archive_size` (`K`), `build_warm_bundle`, `warm_scale`
+  and `sampler_scale` (the clamp's `s0`) and `warm_handshake` (the
+  applier). `SubOpt` carries the optimizer's `warm_write_fn`
+  (l2co-optimizers ADR 0016). Needs l2co-optimizers with PR #99.
+- **`l2co_population_strategy(transfer_mode="warm")`** (#136). The
+  run records the `warm` slots in every `tell`, and a switching
+  stage-1 fire hands over through `warm_handshake`. `"cold"` is still
+  refused. `transfer_mode="full"` stays byte-identical: a test pins
+  digests taken from the code before this change.
+
+### Fixed
+
+- **`L2COUpdateClass.l2co_population_update` no longer drops
+  `transfer_mode`** (#136). It used to swallow the hyperparameter and
+  run `full`. It now raises `NotImplementedError` for any mode other
+  than `full`.
+
+### Deprecated
+
+- **The transfer mode name `"none"`** (#134). It validates as `"cold"`
+  with a `DeprecationWarning` for one release
+  (`l2co.optimizers.DEPRECATED_TRANSFER_MODES`).
+
 ## [2.1.0] - 2026-11-30
 
 > **Breaking for the l2co meta-optimizer** (despite the minor version):

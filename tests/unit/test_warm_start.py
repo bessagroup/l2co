@@ -74,15 +74,25 @@ class TestConfiguration:
         with pytest.raises(TypeError):
             validate_warm_start("best", m=m)
 
-    def test_cold_switch_accepts_only_best(self):
-        assert validate_warm_start("best", "none") == "best"
+    @pytest.mark.parametrize("mode", ["cold", "warm"])
+    def test_cold_and_warm_switches_accept_only_best(self, mode):
+        assert validate_warm_start("best", mode) == "best"
         for variant in WARM_STARTS[1:]:
             with pytest.raises(ValueError, match="transfer_mode='full'"):
-                validate_warm_start(variant, "none")
+                validate_warm_start(variant, mode)
+
+    def test_the_deprecated_none_is_cold(self):
+        with pytest.warns(DeprecationWarning):
+            assert validate_warm_start("best", "none") == "best"
+        with (
+            pytest.warns(DeprecationWarning),
+            pytest.raises(ValueError, match="a cold switch"),
+        ):
+            validate_warm_start("mean", "none")
 
     def test_unknown_transfer_mode_raises(self):
         with pytest.raises(ValueError):
-            validate_warm_start("best", "warm")
+            validate_warm_start("best", "hot")
 
     @pytest.mark.parametrize("variant", WARM_STARTS)
     def test_applies_to_lbfgs_only(self, variant):

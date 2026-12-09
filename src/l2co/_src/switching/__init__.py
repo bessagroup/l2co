@@ -8,6 +8,9 @@
 * ``handshake`` -- :func:`switch_handshake`, the three steps that hand
   control to one incoming ``SubOpt``: reset or continue, fold the
   carried scale in, produce the population.
+* ``warm`` -- the ``warm`` transfer mode (ADR 0031): the run-filled
+  slots (:class:`WarmRecord`), the bundle builder and the applier
+  :func:`warm_handshake`.
 * ``warm_start`` -- the warm-start variants for a switch into L-BFGS
   (ADR 0030): their names, validation and the shared helpers.
 * ``menu_eval`` -- menu-dispatched loss evaluation that spends only the

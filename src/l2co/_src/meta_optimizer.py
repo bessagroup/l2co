@@ -49,6 +49,10 @@ from l2co_tasks import Task
 # Local
 from l2co._src.models.l2co_model import L2COModel
 from l2co._src.strategy_wrapper import _l2co_population_strategy
+from l2co._src.switching.handshake_policy import (
+    DEFAULT_TRANSFER_MODE,
+    validate_transfer_mode,
+)
 from l2co._src.switching.menu_eval import menu_loss_and_grad
 from l2co._src.task_bridge import register_optimizer
 
@@ -357,6 +361,7 @@ class L2COUpdateClass(UpdateClass):
         bounded: tuple[float | None, float | None] | None = (None, None),
         stop_fn: StopFunction | None = None,
         opt_state_handshake: str = "legacy_reset",
+        transfer_mode: str = DEFAULT_TRANSFER_MODE,
         **hyperparameters,
     ) -> UpdateClass:
         """Construct an ``UpdateClass`` running the L2CO strategy.
@@ -466,6 +471,12 @@ class L2COUpdateClass(UpdateClass):
             :attr:`OptimizationStep.name` (the ``l2co`` namer uses only
             the checkpoint stems and ``t``), so two steps differing only
             in this mode share a name unless given distinct ``alias``es.
+        transfer_mode : str, optional
+            Switch-level transfer mode. Only ``"full"`` (default) runs
+            here (``docs/adr/0031``): any other mode raises, so a step
+            that declares ``transfer_mode`` in its ``hyperparameters``
+            never runs ``full`` without a word. It does not enter the
+            step's name.
         **hyperparameters
             Ignored; accepted so unrecognised schedule
             hyperparameters do not break the registry call.
@@ -489,8 +500,20 @@ class L2COUpdateClass(UpdateClass):
             ``FeatureProcessor.with_imputation`` when
             ``feature_processor_impute`` names a feature the
             processor does not encode, or gives a fill value outside
-            that feature's vocabulary.
+            that feature's vocabulary. Also if ``transfer_mode`` is not
+            a transfer mode.
+        NotImplementedError
+            If ``transfer_mode`` is ``"cold"`` (or ``"none"``) or
+            ``"warm"``.
         """
+        mode = validate_transfer_mode(transfer_mode)
+        if mode != "full":
+            raise NotImplementedError(
+                f"transfer_mode={mode!r} is not supported by the l2co "
+                "meta-optimizer, which runs the full handshake only "
+                "(docs/adr/0031). Use transfer_mode='full', or "
+                "l2co_population_strategy for 'warm'."
+            )
         model = L2COModel.load(
             stage0_model=stage0_model, stage1_model=stage1_model
         )

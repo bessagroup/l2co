@@ -42,6 +42,13 @@ Owned by l2co:
   ``validate_warm_start``, ``warm_start_for``, ``warm_start_suffix`` and
   the helpers ``warm_start_point`` / ``top_m_population``: where L-BFGS
   starts after a switch, selected per row (ADR 0030).
+* **Transfer modes** -- ``TRANSFER_MODES`` (``full``, ``cold``,
+  ``warm``), ``DEFAULT_TRANSFER_MODE``, ``DEPRECATED_TRANSFER_MODES``,
+  ``validate_transfer_mode`` and ``transfer_mode_index`` (ADR 0028,
+  ADR 0031); for ``warm``, the run-filled ``WarmRecord``, its size
+  ``warm_archive_size``, the builder ``build_warm_bundle``, the scale
+  helpers ``warm_scale`` / ``sampler_scale`` and the applier
+  ``warm_handshake``.
 * **Menu evaluation** -- ``menu_loss_and_grad``, the menu-dispatched
   evaluator that spends only the *active* optimizer's evaluation width
   instead of the menu-wide generation width (ADR 0011).
@@ -122,6 +129,7 @@ from l2co._src.switching.handshake import switch_handshake
 from l2co._src.switching.handshake_policy import (
     DEFAULT_HANDSHAKE_POLICY,
     DEFAULT_TRANSFER_MODE,
+    DEPRECATED_TRANSFER_MODES,
     HANDSHAKE_POLICY,
     TRANSFER_MODES,
     HandshakePolicy,
@@ -137,6 +145,15 @@ from l2co._src.switching.sub_optimizer import (
     grad_sub_optimizer,
     optstep_to_subopt,
     pop_sub_optimizer,
+)
+from l2co._src.switching.warm import (
+    WARM_WINDOW_FACTOR,
+    WarmRecord,
+    build_warm_bundle,
+    sampler_scale,
+    warm_archive_size,
+    warm_handshake,
+    warm_scale,
 )
 from l2co._src.switching.warm_start import (
     DEFAULT_WARM_START,
@@ -156,6 +173,13 @@ from l2co._src.task_bridge import (
 )
 
 __all__ = [
+    "WARM_WINDOW_FACTOR",
+    "WarmRecord",
+    "build_warm_bundle",
+    "sampler_scale",
+    "warm_archive_size",
+    "warm_handshake",
+    "warm_scale",
     "warm_start_suffix",
     "warm_start_point",
     "warm_start_for",
@@ -171,6 +195,7 @@ __all__ = [
     "CONF_EXACT",
     "DEFAULT_HANDSHAKE_POLICY",
     "DEFAULT_TRANSFER_MODE",
+    "DEPRECATED_TRANSFER_MODES",
     "FAMILIES",
     "FAMILY_DISTRIBUTION",
     "FAMILY_GRADIENT",

@@ -28,6 +28,7 @@ from l2co._src.switching.handshake_policy import (
 from l2co.optimizers import (
     DEFAULT_HANDSHAKE_POLICY,
     DEFAULT_TRANSFER_MODE,
+    DEPRECATED_TRANSFER_MODES,
     HANDSHAKE_POLICY,
     TRANSFER_MODES,
     HandshakePolicy,
@@ -164,15 +165,27 @@ class TestSubOptPropagation:
 
 
 class TestTransferModes:
-    def test_modes_are_full_and_none(self):
-        # Switch-level transfer mode (issue #117): ``full`` is today's
-        # handshake, ``none`` a cold start of the incoming optimizer.
-        assert TRANSFER_MODES == ("full", "none")
+    def test_modes_are_full_cold_and_warm(self):
+        # Switch-level transfer mode (issue #117, ADR 0031): ``full`` is
+        # today's handshake, ``cold`` a cold start of the incoming
+        # optimizer, ``warm`` the richer transfer state.
+        assert TRANSFER_MODES == ("full", "cold", "warm")
 
-    @pytest.mark.parametrize("mode", ["cold", "Full", "", "sigma"])
+    @pytest.mark.parametrize("mode", ["Full", "", "sigma", "COLD"])
     def test_unknown_mode_is_rejected_naming_the_valid_ones(self, mode):
-        with pytest.raises(ValueError, match=r"'full'.*'none'"):
+        with pytest.raises(ValueError, match=r"'full'.*'cold'.*'warm'"):
             validate_transfer_mode(mode)
+
+    @pytest.mark.parametrize("mode", TRANSFER_MODES)
+    def test_a_current_name_validates_to_itself(self, mode):
+        assert validate_transfer_mode(mode) == mode
+
+    def test_none_is_a_deprecated_alias_of_cold(self):
+        # Stored rows and saved configurations name the cold mode
+        # ``none``: they still load, for one release, with a warning.
+        assert DEPRECATED_TRANSFER_MODES == {"none": "cold"}
+        with pytest.warns(DeprecationWarning, match="'none'.*'cold'"):
+            assert validate_transfer_mode("none") == "cold"
 
     def test_default_mode_is_full(self):
         # ``full`` is today's behaviour; every caller that accepts a
@@ -182,16 +195,22 @@ class TestTransferModes:
     def test_mode_index_is_the_position_in_the_enum(self):
         # The rl2co env carries the mode as a traced per-switch int; the
         # code is the mode's position in TRANSFER_MODES, so new modes
-        # append and never renumber existing ones.
+        # append and never renumber existing ones: ``cold`` keeps the
+        # code ``none`` had.
         assert transfer_mode_index("full") == 0
-        assert transfer_mode_index("none") == 1
+        assert transfer_mode_index("cold") == 1
+        assert transfer_mode_index("warm") == 2
         assert [transfer_mode_index(m) for m in TRANSFER_MODES] == list(
             range(len(TRANSFER_MODES))
         )
 
+    def test_mode_index_of_the_deprecated_alias_is_colds(self):
+        with pytest.warns(DeprecationWarning):
+            assert transfer_mode_index("none") == 1
+
     def test_mode_index_rejects_unknown_names(self):
-        with pytest.raises(ValueError, match=r"'full'.*'none'"):
-            transfer_mode_index("cold")
+        with pytest.raises(ValueError, match=r"'full'.*'cold'"):
+            transfer_mode_index("hot")
 
     def test_non_string_mode_is_a_type_error_pointing_at_the_index(self):
         # A traced/array mode is an int code, not a name: say so instead

@@ -40,8 +40,10 @@ A row selects the variant with two hyperparameters, read like
 - `warm_start_m`: the `m` of `top_m`, an `int` of at least 1.
 
 `validate_warm_start(warm_start, transfer_mode, m)` checks a row. It
-refuses a variant other than `best` under `transfer_mode: none`, because
-a cold switch transfers nothing.
+refuses a variant other than `best` under `transfer_mode: cold` (called
+`none` before ADR 0031), because a cold switch transfers nothing. It also
+refuses one under `transfer_mode: warm`, which hands over its own
+transfer state (ADR 0031).
 
 The variant applies on every real switch into an optimizer in
 `WARM_START_TARGETS`, which holds only `lbfgs`. Every other incoming
