@@ -22,6 +22,7 @@ the argmax to a chosen menu index regardless of input.
 """
 
 import dataclasses
+import platform
 
 import equinox as eqx
 import jax
@@ -1485,8 +1486,16 @@ class TestFullIsByteIdentical:
     the parent of the ``warm`` change, with the locked jax (0.8.0) on
     x86-64 CPU. A jax upgrade that changes the numbers needs new
     digests from that commit, not from this one.
+
+    The digests hold on that platform only: XLA on another CPU (the
+    macOS arm64 runners, for one) rounds differently, so the test skips
+    there.
     """
 
+    @pytest.mark.skipif(
+        (platform.system(), platform.machine()) != ("Linux", "x86_64"),
+        reason="the digests were taken on Linux x86-64",
+    )
     @pytest.mark.parametrize(
         "stage0_idx,stage1_idx,handshake,digest",
         [
