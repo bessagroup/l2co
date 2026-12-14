@@ -118,8 +118,20 @@ def set_size(
 DEFAULT_RIGHT_LABEL_BAND = 0.34
 
 #: Label size (points) below which the column stops being readable. The
-#: auto-fit warns rather than silently shrinking past it.
+#: auto-fit warns rather than silently shrinking past it. A caller that
+#: needs a firmer floor passes ``right_label_min_fontsize`` instead.
 MIN_RIGHT_LABEL_FONTSIZE = 3.5
+
+
+class RightLabelFitError(ValueError):
+    """The right-hand labels do not fit at the smallest size allowed.
+
+    Raised when a caller sets ``right_label_min_fontsize`` and the label
+    column would need a smaller size. The message names the panel and
+    the constraint that bound, so the caller can widen the panel or the
+    label band, make it taller, or shorten the labels.
+    """
+
 
 #: One label's vertical footprint, as a multiple of its font size.
 _LABEL_LINE_HEIGHT = 1.25
@@ -340,6 +352,7 @@ def plot_ertd_profile(
     right_label_band: float = DEFAULT_RIGHT_LABEL_BAND,
     right_label_fontsize: float | None = None,
     style_by: Literal["optimizer", "category"] = "optimizer",
+    right_label_min_fontsize: float | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
     """
     Plot the run-time distribution for the given DataLoader.
@@ -377,6 +390,9 @@ def plot_ertd_profile(
     style_by: {"optimizer", "category"}, optional
         What a curve's colour identifies, by default ``"optimizer"``.
         See :func:`plot_ertd`.
+    right_label_min_fontsize: float or None, optional
+        Smallest label size in points, by default None. See
+        :func:`plot_ertd`.
 
     Returns
     -------
@@ -403,6 +419,7 @@ def plot_ertd_profile(
         right_label_band=right_label_band,
         right_label_fontsize=right_label_fontsize,
         style_by=style_by,
+        right_label_min_fontsize=right_label_min_fontsize,
     )
 
 
@@ -1038,6 +1055,8 @@ def _draw_right_labels(
     *,
     band: float,
     fontsize: float | None,
+    min_fontsize: float | None = None,
+    panel: str | None = None,
 ) -> float:
     """Name every curve in the column reserved on the right.
 
@@ -1063,12 +1082,25 @@ def _draw_right_labels(
     fontsize : float or None
         Label size in points. ``None`` fits it to the axes height, the
         number of labels and the longest label, never going above the
-        ambient font size.
+        ambient font size (or ``min_fontsize``, if that is larger).
+    min_fontsize : float or None, optional
+        Smallest label size allowed, in points. ``None`` (the default)
+        lets the fit shrink the labels as far as it needs and warns
+        below :data:`MIN_RIGHT_LABEL_FONTSIZE`. Set, the labels never
+        go below it: a fit or a pinned ``fontsize`` that would need a
+        smaller size raises :class:`RightLabelFitError` instead.
+    panel : str or None, optional
+        Name of the panel, used in the warning and the error message.
 
     Returns
     -------
     float
         The label size actually used, in points.
+
+    Raises
+    ------
+    RightLabelFitError
+        ``min_fontsize`` is set and the labels do not fit at it.
 
     Notes
     -----
@@ -1082,13 +1114,33 @@ def _draw_right_labels(
     if not ends:
         return base if fontsize is None else fontsize
 
+    where = f"panel {panel!r}" if panel else "panel"
+    if (
+        min_fontsize is not None
+        and fontsize is not None
+        and fontsize < min_fontsize
+    ):
+        raise RightLabelFitError(
+            f"{where}: right_label_fontsize={fontsize}pt is below "
+            f"right_label_min_fontsize={min_fontsize}pt."
+        )
+
     ends = _disambiguate(ends)
     autofit = fontsize is None
     height_pt = max(
         ax.get_position().height * fig.get_figheight() * 72.0, 1e-6
     )
     if autofit:
-        fontsize = min(base, height_pt / (_LABEL_LINE_HEIGHT * len(ends)))
+        # A floor above the ambient size raises the start with it.
+        start = base if min_fontsize is None else max(base, min_fontsize)
+        fontsize = min(start, height_pt / (_LABEL_LINE_HEIGHT * len(ends)))
+        if min_fontsize is not None and fontsize < min_fontsize:
+            raise RightLabelFitError(
+                f"{where}: {len(ends)} curve labels fit the axes height "
+                f"only at {fontsize:.1f}pt, below "
+                f"right_label_min_fontsize={min_fontsize}pt: plot fewer "
+                f"schedules, or make the panel taller."
+            )
 
     # Best curve on top: highest end value, ties to whichever climbed
     # there first (the larger mean).
@@ -1152,6 +1204,14 @@ def _draw_right_labels(
         # Which of the two constraints bound decides what the caller
         # should change, so say so rather than listing every remedy.
         cramped_by_width = fitted < fontsize
+        if min_fontsize is not None and fitted < min_fontsize:
+            longest = max((str(end.label) for end in ends), key=len)
+            raise RightLabelFitError(
+                f"{where}: the curve labels fit the label column only at "
+                f"{fitted:.1f}pt, below right_label_min_fontsize="
+                f"{min_fontsize}pt: widen the panel or right_label_band, "
+                f"or shorten the longest label ({longest!r})."
+            )
         if cramped_by_width:
             for connector in connectors:
                 connector.set_markersize(_SWATCH_MARKER_SCALE * fitted)
@@ -1163,7 +1223,8 @@ def _draw_right_labels(
                 else "plot fewer schedules, or make the figure taller"
             )
             warnings.warn(
-                f"{len(ends)} curve labels had to shrink to "
+                f"{where + ': ' if panel else ''}{len(ends)} curve labels "
+                f"had to shrink to "
                 f"{fontsize:.1f}pt to fit the label column, below the "
                 f"{MIN_RIGHT_LABEL_FONTSIZE}pt they stay readable at: "
                 f"{remedy}.",
@@ -1219,7 +1280,6 @@ def _draw_category_key(
         handles=handles,
         loc="upper left",
         bbox_to_anchor=(0.0, 0.92 if below_text else 1.0),
-        fontsize="small",
         frameon=True,
         fancybox=False,
         edgecolor="#BBBBBB",
@@ -1246,6 +1306,7 @@ def plot_ertd(
     right_label_band: float = DEFAULT_RIGHT_LABEL_BAND,
     right_label_fontsize: float | None = None,
     style_by: Literal["optimizer", "category"] = "optimizer",
+    right_label_min_fontsize: float | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
     """
     Plot the expected run-time distribution for multiple optimizers.
@@ -1302,6 +1363,14 @@ def plot_ertd(
         categories in the top-left corner. The category is a grouping
         cue only -- two categories can look alike to a colour-blind
         reader -- so pair it with ``right_labels`` or the legend.
+    right_label_min_fontsize : float or None, optional
+        Smallest label size in points, by default None. With ``None``
+        the fit shrinks the labels as far as it must and warns below
+        :data:`MIN_RIGHT_LABEL_FONTSIZE`. Set it to keep the labels at
+        a style's text size: a label column that does not fit at this
+        size raises :class:`RightLabelFitError`, which names the panel,
+        and the caller widens the panel or shortens the labels. Ignored
+        unless ``right_labels``.
 
     Returns
     -------
@@ -1446,6 +1515,8 @@ def plot_ertd(
             ends=ends,
             band=right_label_band,
             fontsize=right_label_fontsize,
+            min_fontsize=right_label_min_fontsize,
+            panel=title_text or top_left_text,
         )
     elif show_legend:
         # loc="lower right" is usually best for ERTD plots as the curves
@@ -1494,6 +1565,7 @@ def plot_performance_profile(
     right_label_band: float = DEFAULT_RIGHT_LABEL_BAND,
     right_label_fontsize: float | None = None,
     style_by: Literal["optimizer", "category"] = "optimizer",
+    right_label_min_fontsize: float | None = None,
 ) -> tuple[plt.Figure, plt.Axes]:
     """
     Plot a performance profile, one curve per schedule.
@@ -1513,7 +1585,8 @@ def plot_performance_profile(
     ax : plt.Axes, optional
         Axes to plot on. If None, creates a new figure, by default None.
     title_text, top_left_text, show_legend, show_markers, right_labels,
-    right_label_band, right_label_fontsize, style_by
+    right_label_band, right_label_fontsize, style_by,
+    right_label_min_fontsize
         As in :func:`plot_ertd`, so a profile panel and an ERTD panel of
         the same selection look alike.
 
@@ -1664,6 +1737,8 @@ def plot_performance_profile(
             ends=ends,
             band=right_label_band,
             fontsize=right_label_fontsize,
+            min_fontsize=right_label_min_fontsize,
+            panel=title_text or top_left_text,
         )
     elif show_legend:
         ax.legend(
@@ -2178,7 +2253,6 @@ def plot_update_step(
             borderaxespad=0.0,
             handletextpad=0.4,
             columnspacing=1.0,
-            fontsize="small",
         )
 
     # 7. Scientific Polish

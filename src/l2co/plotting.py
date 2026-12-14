@@ -10,6 +10,7 @@ from l2co._src.visualize import bbob_plot as bbob
 from l2co._src.visualize import cec2005_plot as cec2005
 from l2co._src.visualize.colors import display_name, get_schedule_styles
 from l2co._src.visualize.plotting import (
+    RightLabelFitError,
     ertd_per_group,
     generate_report,
     plot_2d_loss_landscape_only,
@@ -40,6 +41,7 @@ __all__ = [
     "plot_ertd_profile",
     "plot_metrics",
     "plot_ertd",
+    "RightLabelFitError",
     "plot_performance_profile",
     "plot_r2",
     "plot_update_step",

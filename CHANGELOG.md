@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Legend text sizes come from the style** (dissertation #223). The
+  category key of `plot_ertd` / `plot_performance_profile` and the
+  legend of `plot_update_step` no longer set `fontsize="small"`. They
+  now use `legend.fontsize` of the active style. With matplotlib's
+  defaults this makes them 10 pt instead of 8.3 pt.
 - **Transfer modes are `full`, `cold` and `warm`** (#134,
   `docs/adr/0031`). `TRANSFER_MODES` is `("full", "cold", "warm")`.
   `cold` is the former `none` and keeps code 1. `warm` is a new mode
@@ -18,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A smallest size for the right-hand curve labels** (dissertation
+  #223). `plot_ertd`, `plot_ertd_profile` and
+  `plot_performance_profile` take `right_label_min_fontsize`. Set, the
+  labels never go below it: if they do not fit, the plot raises
+  `l2co.plotting.RightLabelFitError`, which names the panel and the
+  limit that bound. The default `None` keeps the old fit and warning.
 - **The `warm` builder and applier** (#135, `docs/adr/0031`), in
   `l2co.optimizers`: `WarmRecord` (the slots the run fills: the
   gradient at the best point, a window of the last `4K` evaluations
