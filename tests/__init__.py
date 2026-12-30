@@ -32,14 +32,33 @@ OPTIMIZATION_STEPS = [
 ]
 
 
+# Ports that sample or clip to a finite box and read it from ``bounded``
+# only. In a run, ``bounded`` comes from the task's ``Box``
+# (``docs/adr/0020``), so these need a task that has one.
+NEEDS_BOX = {"jde21", "jde21metabox", "mlsl"}
+# Differential-evolution ports that plan their population-size reduction
+# against the run's evaluation budget and refuse to build without it.
+NEEDS_BUDGET = {
+    "jde21",
+    "jde21metabox",
+    "madde",
+    "maddemetabox",
+    "nlshadersp",
+    "nlshaderspmetabox",
+}
+MAX_FEVALS = 4000
+
+
 def _default_hyperparameters(name: str) -> dict:
     """Hyperparameters required to construct each optimizer in
-    ``optimizers``. Optax-normal optimizers need a ``learning_rate``;
-    everything else (L-BFGS, EvoSax algorithms, random search) is happy
-    with the empty dict.
+    ``optimizers``. Optax-normal optimizers need a ``learning_rate``, the
+    ones in ``NEEDS_BUDGET`` need ``max_fevals``; everything else (L-BFGS,
+    EvoSax algorithms, random search) is happy with the empty dict.
     """
     if name in normalized_optax_normal:
         return {"learning_rate": 1e-3}
+    if name in NEEDS_BUDGET:
+        return {"max_fevals": MAX_FEVALS}
     return {}
 
 
