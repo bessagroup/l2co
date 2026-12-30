@@ -71,6 +71,8 @@ The module `l2co._src.switching.warm` holds the l2co half:
   gradient step, with their gradients, give the secant pair.
 - `warm_archive_size(menu, popsizes)`: `K` is the largest population
   size of the menu. If the menu holds SHADE, `K` is twice that size.
+  `K` is at least 10 (`WARM_ARCHIVE_MIN`; see "Update 2026-12-30: `K` is
+  at least 10" below).
 - `build_warm_bundle(bundle, record)`: the `full` bundle from the
   outgoing reader, with `x`, `f` and the gradient moved to the last
   point, plus the archive (the best `K`
@@ -146,6 +148,54 @@ The optax bridge of rl2co keeps no record (rl2co ADR 0014).
 The incoming optimizer can start at a worse loss than the best one. If
 the outgoing optimizer ran far away and stayed finite, the incoming one
 starts there. No run compared the two start points yet.
+
+## Update 2026-12-30: `K` is at least 10
+
+A receiver builds step pairs from neighboring archive rows, so it needs
+at least two rows with a gradient (l2co-optimizers ADR 0017). A menu of
+only gradient optimizers has populations of one point. It got `K = 1`,
+and the only pair was the last one of the run.
+
+`warm_archive_size` now never returns less than `WARM_ARCHIVE_MIN = 10`.
+The minimum applies to every menu, after the doubling for SHADE. Ten is
+the memory length of L-BFGS, and the value that vault card #366 measured.
+Menus with a population of 10 or more keep their `K`. Earlier `warm`
+results of smaller menus do not reproduce. `full` and `cold` build no
+record, so they do not change.
+
+### What it gives
+
+Card #366 handed the state of a solver to a fresh copy of itself, at
+`d = 10`. With `K = 10` instead of 1, the loss of the curvature matrix of
+`trustconstr` fell from 0.56 to 0.22, and `dfp` improved a little. `bfgs`
+and `nonlinearcg` did not change.
+
+The stored field `Ym` of `ipopt` looked worse. That is a difference in
+units, not lost information. IPOPT multiplies the loss by a factor `df`
+that it fixes at its starting point, and it stores `Ym` in those units.
+The receiver computes its own `df` at the point it gets, where the
+gradient is often much smaller. With `K = 1` most rows of `Ym` stay zero,
+which counts as a loss of 1. With `K = 10` they hold values in the other
+unit. In a repeat of the measurement (44 states with a memory), the median
+loss of `Ym` was 53, and 1.0 after division by `df`. The direction of
+IPOPT does not depend on `df`. The median angle between its next step and
+the step of the original went from 22 to 17 degrees. After 20 more steps,
+`K = 10` had the lower loss in 19 of 79 states and the higher one in 21.
+
+### What it costs
+
+The record keeps `4K` points with their gradients: 40 rows instead of 4
+for such a menu. The switch also compares all pairs of rows to find
+equal points. For one run, in float32:
+
+| `d` | Record, `K = 1` | Record, `K = 10` | Work space, `K = 1` | Work space, `K = 10` |
+|---|---|---|---|---|
+| 40 | 2.4 kB | 14 kB | 1.5 kB | 71 kB |
+| 1000 | 60 kB | 348 kB | 32 kB | 1.8 MB |
+| 100000 | 6 MB | 35 MB | 3.2 MB | 176 MB |
+
+This is small for the benchmark functions. For a large `d` with many
+parallel runs, multiply it by the number of runs.
 
 ## Consequences
 

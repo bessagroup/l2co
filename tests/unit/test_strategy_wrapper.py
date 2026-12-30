@@ -51,6 +51,7 @@ from l2co._src.strategy_wrapper import (
 from l2co.models import MLP, LSTM_Encoder
 from l2co.optimizers import (
     CONF_ABSENT,
+    WARM_ARCHIVE_MIN,
     TransferBundle,
     build_warm_bundle,
     grad_sub_optimizer,
@@ -1525,8 +1526,11 @@ class TestWarmTransferMode:
     def test_warm_is_accepted_and_the_state_carries_the_record(self):
         strategy, (_, state, _), _ = _bridge_run(1, 0, transfer_mode="warm")
         assert strategy.transfer_mode == "warm"
-        # K = the largest popsize of (sepcmaes, adam); no SHADE.
-        assert strategy.warm_archive_size == strategy.population_size
+        # K = the largest popsize of (sepcmaes, adam), at least the
+        # minimum; no SHADE.
+        assert strategy.warm_archive_size == max(
+            WARM_ARCHIVE_MIN, strategy.population_size
+        )
         assert state.warm_s0.shape == (strategy.n_opt,)
         assert bool(jnp.all(jnp.isfinite(state.warm_s0)))
         assert int(jnp.sum(jnp.isfinite(state.warm_record.window_f))) > 0

@@ -46,10 +46,10 @@ Owned by l2co:
   ``warm``), ``DEFAULT_TRANSFER_MODE``, ``DEPRECATED_TRANSFER_MODES``,
   ``validate_transfer_mode`` and ``transfer_mode_index`` (ADR 0028,
   ADR 0031); for ``warm``, the run-filled ``WarmRecord``, its size
-  ``warm_archive_size``, the builder ``build_warm_bundle``, the reader
-  ``outgoing_shape`` for the shape it carries, the scale
-  helpers ``warm_scale`` / ``sampler_scale`` and the applier
-  ``warm_handshake``.
+  ``warm_archive_size`` (at least ``WARM_ARCHIVE_MIN``), the builder
+  ``build_warm_bundle``, the reader ``outgoing_shape`` for the shape it
+  carries, the scale helpers ``warm_scale`` / ``sampler_scale`` and the
+  applier ``warm_handshake``.
 * **Menu evaluation** -- ``menu_loss_and_grad``, the menu-dispatched
   evaluator that spends only the *active* optimizer's evaluation width
   instead of the menu-wide generation width (ADR 0011).
@@ -148,6 +148,7 @@ from l2co._src.switching.sub_optimizer import (
     pop_sub_optimizer,
 )
 from l2co._src.switching.warm import (
+    WARM_ARCHIVE_MIN,
     WARM_WINDOW_FACTOR,
     WarmRecord,
     build_warm_bundle,
@@ -175,6 +176,7 @@ from l2co._src.task_bridge import (
 )
 
 __all__ = [
+    "WARM_ARCHIVE_MIN",
     "WARM_WINDOW_FACTOR",
     "WarmRecord",
     "build_warm_bundle",
