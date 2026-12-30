@@ -333,12 +333,14 @@ def l2co_population_strategy(
         ``opt_state_handshake`` selects, unchanged. ``"warm"`` hands
         over the ``warm`` transfer state through the shared applier
         :func:`~l2co._src.switching.warm.warm_handshake`
-        (``docs/adr/0031``): the run records the gradient at the best
-        point, an archive of good points and the last secant pair, and
-        the fire builds the bundle from them. ``opt_state_handshake``
-        then says only which receivers are reset: ``"legacy_reset"``
-        resets every receiver, ``"per_optimizer"`` and ``"bundle"`` the
-        ones ``HANDSHAKE_POLICY`` resets. The population is the
+        (``docs/adr/0031``): the run records its last point with loss
+        and gradient, an archive of good points and the last secant
+        pair, and the fire builds the bundle from them. The incoming
+        optimizer then starts at the last point, not at the best one.
+        ``opt_state_handshake`` then says only which receivers are
+        reset: ``"legacy_reset"`` resets every receiver,
+        ``"per_optimizer"`` and ``"bundle"`` the ones
+        ``HANDSHAKE_POLICY`` resets. The population is the
         applier's. ``"cold"`` (formerly ``"none"``) is implemented in
         the rl2co environment only (``docs/adr/0028``) and raises.
 
@@ -1170,7 +1172,8 @@ class _L2COPopulationStrategy(eqx.Module):
         warm : bool, optional
             Static. Hand over the ``warm`` transfer state instead
             (``transfer_mode="warm"``, ``docs/adr/0031``): the bundle
-            gains the run-filled slots of ``state.warm_record``
+            moves from the best point to the last point of
+            ``state.warm_record`` and gains its run-filled slots
             (:func:`~l2co._src.switching.warm.build_warm_bundle`) and
             the shared applier
             :func:`~l2co._src.switching.warm.warm_handshake` replaces
@@ -1408,7 +1411,9 @@ class _L2COPopulationStrategy(eqx.Module):
         Runs before :meth:`_update_best`, with its rule (the
         generation's NaN-safe minimum beats ``best_fitness``), so the
         record's ``g_best`` belongs to the best point the state keeps.
-        A gradient generation passes ``grads``: its gradient at
+        The last point is the iterate ``population[0]`` of a gradient
+        generation and the best row of a population generation. A
+        gradient generation passes ``grads``: its gradient at
         ``population[0]`` is the step's centre and gradient for the
         secant pair. A population generation passes none, so its best
         point carries no gradient and the pair is absent across it.
@@ -1449,6 +1454,9 @@ class _L2COPopulationStrategy(eqx.Module):
             step_grads,
             improved=improved,
             best_index=best_index,
+            # The last point: a gradient step's iterate, a population
+            # step's best row.
+            last_index=jnp.where(gradient_step, 0, best_index),
         )
         centre = jax.tree.map(lambda x: x[0], population)
         centre_grad = (

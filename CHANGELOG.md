@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A `warm` switch starts at the last point** (`docs/adr/0031`, update
+  of 2026-12-30). The bundle's `x`, `f` and gradient come from the last
+  evaluated iterate of a gradient optimizer, or from the best row of a
+  population optimizer's last generation. Before, they came from the best
+  point of the run. If the last point is not finite, the best point is
+  used. Earlier `warm` results do not reproduce. `full` and `cold` do
+  not change.
 - **Legend text sizes come from the style** (dissertation #223). The
   category key of `plot_ertd` / `plot_performance_profile` and the
   legend of `plot_update_step` no longer set `fontsize="small"`. They

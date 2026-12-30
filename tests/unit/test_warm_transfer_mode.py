@@ -74,13 +74,14 @@ def _rows(*values):
     return jnp.stack([jnp.full((D,), v, dtype=float) for v in values])
 
 
-def _tell(record, xs, fs, grads=None, improved=False, best_index=0):
+def _tell(record, xs, fs, grads=None, improved=False, best_index=0, **kw):
     return record.tell(
         xs,
         jnp.asarray(fs, dtype=float),
         grads,
         improved=jnp.asarray(improved),
         best_index=jnp.asarray(best_index),
+        **kw,
     )
 
 
@@ -168,6 +169,32 @@ class TestRecordTell:
         record = _tell(_record(), _rows(1.0), [3.0], _rows(0.1), improved=True)
         record = _tell(record, _rows(2.0), [9.0], _rows(0.5), improved=False)
         np.testing.assert_array_equal(record.g_best, _rows(0.1)[0])
+
+    def test_the_last_point_of_a_population_step_is_its_best_row(self):
+        record = _tell(
+            _record(), _rows(1.0, 2.0), [3.0, 1.0], improved=True, best_index=1
+        )
+        # A stalled generation: worse than the best, still the last one.
+        record = _tell(record, _rows(5.0, 6.0), [8.0, 9.0], best_index=0)
+        np.testing.assert_array_equal(record.last_x, _rows(5.0)[0])
+        assert float(record.last_f) == 8.0
+        assert _all_nan(record.last_g)
+
+    def test_the_last_point_of_a_gradient_step_is_its_iterate(self):
+        # Row 1 is a better draw around the iterate; row 0 is the point.
+        record = _tell(
+            _record(),
+            _rows(1.0, 2.0),
+            [3.0, 1.0],
+            _rows(0.1, 0.2),
+            improved=True,
+            best_index=1,
+            last_index=0,
+        )
+        np.testing.assert_array_equal(record.last_x, _rows(1.0)[0])
+        assert float(record.last_f) == 3.0
+        np.testing.assert_array_equal(record.last_g, _rows(0.1)[0])
+        np.testing.assert_array_equal(record.g_best, _rows(0.2)[0])
 
     def test_tell_traces_under_jit(self):
         record = jax.jit(_tell, static_argnames=())(
@@ -281,6 +308,55 @@ class TestBuildWarmBundle:
         ):
             np.testing.assert_array_equal(a, b)
 
+    def _stalled(self, last_x=5.0, last_f=9.0):
+        """Best at 1.0 with loss 1, then a worse gradient step."""
+        record = _tell(_record(), _rows(1.0), [1.0], _rows(0.1), improved=True)
+        record = _tell(record, _rows(last_x), [last_f], _rows(0.5))
+        best = TransferBundle(
+            x=_rows(1.0)[0],
+            f=jnp.asarray(1.0),
+            sigma=jnp.asarray(0.3),
+            conf_sigma=jnp.asarray(CONF_EXACT),
+            moves_iterate=jnp.asarray(False),
+        )
+        return best, record
+
+    def test_after_a_stall_the_point_is_the_last_one(self):
+        best, record = self._stalled()
+        bundle = build_warm_bundle(best, record)
+        np.testing.assert_array_equal(bundle.x, _rows(5.0)[0])
+        assert float(bundle.f) == 9.0
+        np.testing.assert_array_equal(bundle.g_best, _rows(0.5)[0])
+        # The receiver holds the best point, but not this one.
+        assert bool(bundle.moves_iterate)
+
+    @pytest.mark.parametrize(
+        "last", [{"last_f": NAN}, {"last_f": jnp.inf}, {"last_x": NAN}]
+    )
+    def test_a_non_finite_last_point_falls_back_to_the_best(self, last):
+        best, record = self._stalled(**last)
+        bundle = build_warm_bundle(best, record)
+        np.testing.assert_array_equal(bundle.x, best.x)
+        assert float(bundle.f) == 1.0
+        np.testing.assert_array_equal(bundle.g_best, _rows(0.1)[0])
+        assert not bool(bundle.moves_iterate)
+
+    def test_an_improving_gradient_run_hands_over_its_best_point(self):
+        record = _record()
+        for x, f in ((3.0, 9.0), (2.0, 4.0), (1.0, 1.0)):
+            record = _tell(record, _rows(x), [f], _rows(2 * x), improved=True)
+            record = record.move_centre(_rows(x)[0], _rows(2 * x)[0])
+            best = TransferBundle(
+                x=_rows(x)[0],
+                f=jnp.asarray(f),
+                sigma=jnp.asarray(0.3),
+                conf_sigma=jnp.asarray(CONF_EXACT),
+            )
+            bundle = build_warm_bundle(best, record)
+            for name in ("x", "f", "sigma", "conf_sigma", "moves_iterate"):
+                assert _equal(getattr(bundle, name), getattr(best, name))
+            assert _equal(bundle.g_best, record.g_best)
+
 
 #                                                                    The scale
 # =============================================================================
@@ -329,6 +405,8 @@ def _warm_bundle(x_value=2.0, sigma=0.3, f=1.0):
         _rows(1.5, 2.5, 3.0),
         [3.0, 2.0, 4.0],
     )
+    # The last point is also the best one, unless it is not finite.
+    record = _tell(record, _rows(x_value), [f], improved=True)
     full = TransferBundle(
         x=jnp.full((D,), x_value, dtype=float),
         f=jnp.asarray(f),

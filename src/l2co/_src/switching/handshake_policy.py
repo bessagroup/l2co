@@ -141,9 +141,10 @@ initialised exactly as at the start of a run, from the run's sampler
 with a fresh key, and nothing of the outgoing run reaches it. It was
 called ``"none"`` before ``docs/adr/0031``; that name is a deprecated
 alias (:data:`DEPRECATED_TRANSFER_MODES`). ``"warm"`` -- the richer
-transfer state of ``docs/adr/0031``: the ``full`` bundle plus the
-gradient at the best point, an archive of good points and the last
-secant pair, built by :func:`~l2co._src.switching.warm.build_warm_bundle`
+transfer state of ``docs/adr/0031``: the outgoing optimizer's last
+point (not the run's best one) with its loss and gradient, the
+outgoing scale, an archive of good points and the last secant pair,
+built by :func:`~l2co._src.switching.warm.build_warm_bundle`
 and applied by :func:`~l2co._src.switching.warm.warm_handshake`. A
 tuple of string constants, like :data:`POPULATION_VARIANTS`, so a
 later mode is an addition rather than a breaking change.
