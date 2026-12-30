@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pairs. Menus with a population of 10 or more keep their size. Earlier
   `warm` results of smaller menus do not reproduce. `full` and `cold` do
   not change.
+- **A `warm` switch hands over the mean, a smaller sigma and the time of
+  the archive rows** (`docs/adr/0031`, updates of 2026-12-30;
+  l2co-optimizers ADRs 0016 and 0017). `outgoing_mean` reads the mean of
+  a distribution optimizer, and a receiver with a mean starts there.
+  Sigma can be as small as `1e-6 * s0` (before: `1e-2 * s0`).
+  `WarmRecord.archive()` returns a fourth value, `archive_order`. Needs
+  an l2co-optimizers with `TransferBundle.archive_order`. Earlier `warm`
+  results do not reproduce. `full` and `cold` do not change.
 - **A `warm` switch carries the shape of the outgoing search**
   (`docs/adr/0028`, update of 2026-12-30; l2co-optimizers ADR 0018).
   `outgoing_shape` reads which directions are wide and which are narrow,
