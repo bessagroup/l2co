@@ -134,6 +134,7 @@ from l2co._src.switching.sub_optimizer import SubOpt, optstep_to_subopt
 from l2co._src.switching.warm import (
     WarmRecord,
     build_warm_bundle,
+    outgoing_shape,
     sampler_scale,
     warm_archive_size,
     warm_handshake,
@@ -1185,6 +1186,16 @@ class _L2COPopulationStrategy(eqx.Module):
         """
         bundle = self._read_bundle(state)
         if warm:
+            bundle = eqx.tree_at(
+                lambda b: b.shape,
+                bundle,
+                outgoing_shape(
+                    self.sub_optimizers,
+                    state.sub_states,
+                    self.stage0_idx,
+                    state.best_solution,
+                ),
+            )
             bundle = build_warm_bundle(bundle, state.warm_record)
 
         def make_branch(i: int):

@@ -40,8 +40,10 @@ from jax.flatten_util import ravel_pytree
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray, PyTree
 from l2co_optimizers import (
     OptimizationStep,
+    Shape,
     TransferBundle,
     normalize_key,
+    read_shape_absent,
     sanitize_warm_bundle,
     warm_init_scale,
     warm_population,
@@ -61,6 +63,7 @@ __all__ = [
     "WARM_WINDOW_FACTOR",
     "WarmRecord",
     "build_warm_bundle",
+    "outgoing_shape",
     "sampler_scale",
     "warm_archive_size",
     "warm_handshake",
@@ -468,7 +471,8 @@ def build_warm_bundle(
     bundle : TransferBundle
         What a ``full`` switch hands over: the run's best point and loss,
         the outgoing optimizer's scale and ``moves_iterate``. Its
-        ``mean`` and ``diag_scale`` carry through unchanged.
+        ``mean``, ``diag_scale`` and ``shape``
+        (:func:`outgoing_shape`) carry through unchanged.
     record : WarmRecord
         The run's record.
 
@@ -491,6 +495,7 @@ def build_warm_bundle(
         moves_iterate=bundle.moves_iterate,
         mean=bundle.mean,
         diag_scale=bundle.diag_scale,
+        shape=bundle.shape,
         g_best=record.g_best,
         archive_x=archive_x,
         archive_f=archive_f,
@@ -498,6 +503,51 @@ def build_warm_bundle(
         last_step=last_step,
         last_grad_change=last_grad_change,
     )
+
+
+def outgoing_shape(
+    sub_optimizers: Sequence[SubOpt],
+    sub_states: Sequence[PyTree],
+    idx: Array | int,
+    x: PyTree,
+) -> Shape:
+    """The shape that the outgoing sub-optimizer learned.
+
+    What a ``warm`` switch puts in the bundle's ``shape`` slot
+    (l2co-optimizers ADR 0018). A sub-optimizer that has none, or that
+    hardly adapted, reports a shape with no part present.
+
+    Parameters
+    ----------
+    sub_optimizers : Sequence[SubOpt]
+        The menu.
+    sub_states : Sequence[PyTree]
+        Their states, in the same order.
+    idx : Array | int
+        Index of the outgoing one; it may be traced. It is clamped to
+        the menu, so a caller must discard the result before any run.
+    x : PyTree
+        One solution, for the structure.
+
+    Returns
+    -------
+    Shape
+        The same layout for every sub-optimizer.
+    """
+    layout = read_shape_absent(None, x)
+
+    def make_branch(sub: SubOpt, sub_state: PyTree) -> Callable:
+        return lambda _: jax.tree.map(
+            lambda leaf, like: jnp.asarray(leaf, dtype=like.dtype),
+            sub.shape_read_fn(sub_state, x),
+            layout,
+        )
+
+    branches = [
+        make_branch(sub, state)
+        for sub, state in zip(sub_optimizers, sub_states, strict=True)
+    ]
+    return jax.lax.switch(jnp.clip(idx, 0, len(branches) - 1), branches, None)
 
 
 #                                                                  The scale s0
