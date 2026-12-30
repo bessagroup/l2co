@@ -1578,7 +1578,7 @@ class TestWarmTransferMode:
         _, (_, state, _), _ = _bridge_run(0, 0, transfer_mode="warm")
         assert bool(jnp.all(jnp.isnan(state.warm_record.g_best)))
 
-    def test_the_fire_seeds_de_from_the_best_point_and_the_archive(self):
+    def test_the_fire_seeds_de_from_the_last_point_and_the_archive(self):
         # sepcmaes (0) -> differential evolution (1).
         menu = (SEPCMAES, DE)
         strategy, before, population, after, key = _bundle_fire(
@@ -1603,8 +1603,42 @@ class TestWarmTransferMode:
         # not: fill rows can differ in the last bit.
         _assert_trees_close(rows, expected_rows)
         _assert_trees_close(after.sub_states[1], expected_state)
-        np.testing.assert_array_equal(rows[0], before.best_solution)
+        # The harness displaced the best point; the last one leads.
+        np.testing.assert_array_equal(rows[0], before.warm_record.last_x)
+        assert not bool(jnp.any(jnp.all(rows == before.best_solution, axis=1)))
         assert bool(jnp.all(jnp.isnan(population[incoming.popsize :])))
+
+    @pytest.mark.parametrize("stage0_idx,row", [(0, 2), (1, 0)])
+    def test_after_a_stall_the_incoming_starts_at_the_last_point(
+        self, stage0_idx, row
+    ):
+        # sepcmaes (0) hands over the best row of its last generation,
+        # adam (1) its last evaluated iterate.
+        strategy, state, last, population = _stalled_fire(stage0_idx, row)
+        np.testing.assert_array_equal(population[0], last[row])
+        assert not np.array_equal(population[0], state.best_solution)
+
+    @pytest.mark.parametrize("bad", [jnp.nan, jnp.inf])
+    def test_a_non_finite_last_loss_starts_at_the_best_point(self, bad):
+        _, state, _, population = _stalled_fire(1, 0, last_loss=bad)
+        np.testing.assert_array_equal(population[0], state.best_solution)
+
+    def test_the_reported_best_does_not_go_up_at_the_switch(self):
+        strategy, state, _, population = _stalled_fire(1, 0)
+        before = float(state.best_fitness)
+        _, after = strategy.ask(jr.key(999), state, strategy.default_params)
+        fitness = jnp.full((strategy.population_size,), jnp.nan)
+        after, metrics = strategy.tell(
+            jr.key(1),
+            population,
+            fitness.at[0].set(before + 50.0),
+            after,
+            strategy.default_params,
+            grads=_zero_grads(population),
+        )
+        assert float(after.best_fitness) == before
+        assert float(metrics["best_fitness"]) == before
+        assert _trees_equal(after.best_solution, state.best_solution)
 
     def test_legacy_reset_resets_a_continue_receiver(self):
         # adam (1) -> sepcmaes (0): sepcmaes continues under its policy,
@@ -1614,9 +1648,9 @@ class TestWarmTransferMode:
             # replaces: its never-run init state equals a fresh one.
             sub_states = list(state.sub_states)
             sub_states[0] = jax.tree.map(
-                lambda x: x + 0.25
-                if jnp.issubdtype(x.dtype, jnp.floating)
-                else x,
+                lambda x: (
+                    x + 0.25 if jnp.issubdtype(x.dtype, jnp.floating) else x
+                ),
                 sub_states[0],
             )
             return eqx.tree_at(
@@ -1666,6 +1700,51 @@ class TestWarmTransferMode:
         assert bool(state.fired)
         assert bool(jnp.isfinite(state.best_fitness))
         assert int(jnp.sum(jnp.isfinite(history.loss))) > 0
+
+
+def _stalled_fire(stage0_idx, row, last_loss=None):
+    """A ``warm`` fire into sgd after a run whose first loss was its best.
+
+    Every later generation is worse, and its best row is ``row``.
+    Returns the strategy, the state before the firing ``ask``, the last
+    evaluated population and the population the switch emits.
+    """
+    sgd = OptimizationStep("sgd", hyperparameters={"learning_rate": 0.1})
+    menu = (SEPCMAES, ADAM, sgd)
+    strategy = l2co_population_strategy(
+        model=_make_model(stage0_idx, 2, menu),
+        task=_task(),
+        sampler=normal_sampling,
+        t=T,
+        max_iterations=MAX_ITERATIONS,
+        opt_state_handshake="per_optimizer",
+        transfer_mode="warm",
+    )
+    n = strategy.population_size
+    _, state = _initial_state(strategy)
+    generations = strategy.switch_generation
+    for g in range(generations):
+        population, state = strategy.ask(
+            jr.key(100 + g), state, strategy.default_params
+        )
+        loss = LOSS_BASE + 1.0 + 2.0 * g
+        if last_loss is not None and g == generations - 1:
+            loss = last_loss
+        fitness = jnp.full((n,), jnp.nan).at[row].set(loss)
+        if stage0_idx == 0:
+            fitness = fitness.at[row + 1].set(loss + 1.0)
+        state, _ = strategy.tell(
+            jr.key(200 + g),
+            population,
+            fitness,
+            state,
+            strategy.default_params,
+            grads=jax.tree.map(jnp.ones_like, population),
+        )
+    assert float(state.best_fitness) == LOSS_BASE + 1.0
+    emitted, after = strategy.ask(jr.key(999), state, strategy.default_params)
+    assert bool(after.fired) and int(after.active_opt_idx) == 2
+    return strategy, state, population, emitted
 
 
 def _warm(strategy):
