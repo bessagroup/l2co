@@ -444,16 +444,22 @@ class WarmRecord(eqx.Module):
             (centre, centre_grad, self.centre, self.centre_grad),
         )
 
-    def archive(self) -> tuple[PyTree, Float[Array, " K"], PyTree]:
+    def archive(
+        self,
+    ) -> tuple[PyTree, Float[Array, " K"], PyTree, Float[Array, " K"]]:
         """The best ``K`` bitwise-distinct rows of the window, best first.
 
         Returns
         -------
-        tuple[PyTree, Float[Array, " K"], PyTree]
-            ``(archive_x, archive_f, archive_g)`` with a leading axis of
-            ``K``. Rows past the number of distinct evaluations are NaN.
-            Among bitwise-equal rows the one with the lowest loss stays
-            (the first one in the window on a tie).
+        tuple[PyTree, Float[Array, " K"], PyTree, Float[Array, " K"]]
+            ``(archive_x, archive_f, archive_g, archive_order)`` with a
+            leading axis of ``K``. Rows past the number of distinct
+            evaluations are NaN. Among bitwise-equal rows the one with
+            the lowest loss stays (the first one in the window on a tie).
+            ``archive_order`` is the age rank of the row in the window: 0
+            is the oldest place and ``W - 1`` the newest. A point that
+            was evaluated more than once has the rank of its last
+            evaluation, because the run went on from there.
         """
         window = self.window_size
         k = self.archive_size
@@ -480,7 +486,14 @@ class WarmRecord(eqx.Module):
         archive_x = jax.tree.map(_take, self.window_x)
         archive_g = jax.tree.map(_take, self.window_g)
         archive_f = jnp.where(kept, self.window_f[rows], jnp.nan)
-        return archive_x, archive_f, archive_g
+        # The ring's next write position holds its oldest row.
+        age_rank = (jnp.arange(window) - self.window_next) % window
+        last_seen = jnp.max(
+            jnp.where(same & sorted_valid[None, :], age_rank[order], 0),
+            axis=1,
+        )
+        archive_order = jnp.where(kept, last_seen[pick].astype(float), jnp.nan)
+        return archive_x, archive_f, archive_g, archive_order
 
     def secant_pair(self) -> tuple[PyTree, PyTree]:
         """The last step ``s`` and its gradient change ``y``.
@@ -540,7 +553,7 @@ def build_warm_bundle(
         :func:`warm_handshake` sanitize the bundle against the receiver's
         ``s0``.
     """
-    archive_x, archive_f, archive_g = record.archive()
+    archive_x, archive_f, archive_g, archive_order = record.archive()
     last_step, last_grad_change = record.secant_pair()
     use_last = jnp.isfinite(record.last_f) & _rows_finite(
         jax.tree.map(lambda leaf: leaf[None], record.last_x), 1
@@ -571,6 +584,7 @@ def build_warm_bundle(
         archive_g=archive_g,
         last_step=last_step,
         last_grad_change=last_grad_change,
+        archive_order=archive_order,
     )
 
 

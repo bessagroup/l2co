@@ -169,6 +169,15 @@ mean now crosses next to the last point and does not replace it.
 Risk: on a function with many local minima, the mean can lie in a worse
 place than the samples. No run compared the two starts yet.
 
+## Update 2026-12-30: the archive keeps its order in time
+
+The archive rows are sorted by loss, and the order of their evaluation was
+lost. `WarmRecord.archive()` now also returns `archive_order`, the age rank
+of each row in the window, and `build_warm_bundle` passes it on. The
+quasi-Newton receivers build their step pairs in that order
+(l2co-optimizers ADR 0017). The choice of rows does not change: the best
+`K` distinct rows, best first.
+
 ## Consequences
 
 - A caller that passes no mode, or `full`, gets the same trajectories as

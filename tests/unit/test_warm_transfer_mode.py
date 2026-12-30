@@ -210,23 +210,47 @@ class TestArchive:
         record = _tell(
             _record(k=3), _rows(5.0, 1.0, 5.0, 2.0), [5.0, 1.0, 4.0, 2.0]
         )
-        archive_x, archive_f, archive_g = record.archive()
+        archive_x, archive_f, archive_g, archive_order = record.archive()
         # The two rows at 5.0 are one point: only the better one stays.
         np.testing.assert_array_equal(archive_f, [1.0, 2.0, 4.0])
         np.testing.assert_array_equal(archive_x, _rows(1.0, 2.0, 5.0))
         assert _all_nan(archive_g)
+        np.testing.assert_array_equal(
+            jnp.argsort(archive_order), [0, 2, 1]
+        )  # 1.0, then 5.0 again, then 2.0
+
+    def test_the_order_is_that_of_the_evaluations(self):
+        record = _record(k=2)  # W = 8
+        for i in range(11):
+            # The ring wraps; the losses are not in the order of time.
+            record = _tell(record, _rows(i), [(i * 5) % 11])
+        archive_x, _, _, archive_order = record.archive()
+        points = np.asarray(archive_x)[:, 0]
+        # The window holds 3 to 10, so its oldest row is 3.
+        np.testing.assert_array_equal(archive_order, points - 3)
+        bundle = build_warm_bundle(self._best(), record)
+        np.testing.assert_array_equal(bundle.archive_order, archive_order)
+
+    def _best(self):
+        return TransferBundle(
+            x=_rows(9.0)[0],
+            f=jnp.asarray(1.0),
+            sigma=jnp.asarray(0.3),
+            conf_sigma=jnp.asarray(CONF_EXACT),
+        )
 
     def test_unfilled_rows_are_nan(self):
-        archive_x, archive_f, _ = _tell(
+        archive_x, archive_f, _, archive_order = _tell(
             _record(k=3), _rows(1.0), [1.0]
         ).archive()
         assert archive_f[0] == 1.0
+        assert _all_nan(archive_order[1:]) and archive_order[0] >= 0
         assert _all_nan(archive_f[1:]) and _all_nan(archive_x[1:])
 
     def test_distinct_is_bitwise(self):
         # 0.0 and -0.0 compare equal as floats but differ in bits.
         xs = jnp.stack([jnp.zeros(D), -jnp.zeros(D)])
-        _, archive_f, _ = _tell(_record(k=2), xs, [1.0, 2.0]).archive()
+        _, archive_f, _, _ = _tell(_record(k=2), xs, [1.0, 2.0]).archive()
         np.testing.assert_array_equal(archive_f, [1.0, 2.0])
 
 
