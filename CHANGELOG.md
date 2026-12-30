@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The archive of a `warm` switch has at least 10 points**
+  (`docs/adr/0031`, update of 2026-12-30). `warm_archive_size` never
+  returns less than the new constant `WARM_ARCHIVE_MIN`. Before, a menu
+  of only gradient optimizers got 1 point, so its archive had no step
+  pairs. Menus with a population of 10 or more keep their size. Earlier
+  `warm` results of smaller menus do not reproduce. `full` and `cold` do
+  not change.
 - **A `warm` switch hands over the mean, a smaller sigma and the time of
   the archive rows** (`docs/adr/0031`, updates of 2026-12-30;
   l2co-optimizers ADRs 0016 and 0017). `outgoing_mean` reads the mean of

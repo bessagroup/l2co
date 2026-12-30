@@ -66,6 +66,7 @@ __status__ = "Experimental"
 # =============================================================================
 
 __all__ = [
+    "WARM_ARCHIVE_MIN",
     "WARM_WINDOW_FACTOR",
     "WarmRecord",
     "build_warm_bundle",
@@ -82,6 +83,14 @@ WARM_WINDOW_FACTOR = 4
 
 Plan ``transfer-restart``, section 3: the best ``K`` bitwise-distinct
 points among the last ``W = 4K`` evaluations of the run.
+"""
+
+WARM_ARCHIVE_MIN = 10
+"""The smallest ``K`` that :func:`warm_archive_size` returns.
+
+The receiver builds step pairs from the archive, so it needs several
+rows. A menu of only gradient optimizers has populations of one point.
+Ten is the memory length of L-BFGS (``docs/adr/0031``).
 """
 
 _ARCHIVE_DOUBLING = frozenset({"shade"})
@@ -151,7 +160,9 @@ def warm_archive_size(
     """``K``, the number of archive rows a ``warm`` switch hands over.
 
     ``K`` is the largest population size of the menu. If the menu holds
-    SHADE, ``K`` is twice that size. At ``d = 40`` with default
+    SHADE, ``K`` is twice that size. The result is never below
+    :data:`WARM_ARCHIVE_MIN`, so that a menu of only gradient optimizers
+    still hands over step pairs. At ``d = 40`` with default
     population sizes this gives 30 with SHADE and 15 without (plan
     ``transfer-restart``, section 3).
 
@@ -166,7 +177,7 @@ def warm_archive_size(
     Returns
     -------
     int
-        ``K``, at least 1.
+        ``K``, at least :data:`WARM_ARCHIVE_MIN`.
 
     Raises
     ------
@@ -185,8 +196,10 @@ def warm_archive_size(
         )
         for step in menu
     }
-    largest = max(1, max(int(p) for p in popsizes))
-    return 2 * largest if names & _ARCHIVE_DOUBLING else largest
+    size = max(int(p) for p in popsizes)
+    if names & _ARCHIVE_DOUBLING:
+        size *= 2
+    return max(WARM_ARCHIVE_MIN, size)
 
 
 #                                                          The run-filled slots

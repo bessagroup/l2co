@@ -24,6 +24,7 @@ from l2co import OptimizationStep
 from l2co.optimizers import (
     CONF_ESTIMATED,
     CONF_EXACT,
+    WARM_ARCHIVE_MIN,
     WARM_WINDOW_FACTOR,
     TransferBundle,
     WarmRecord,
@@ -101,8 +102,40 @@ class TestArchiveSize:
         menu = [OptimizationStep(optimizer="SHADE"), "sepcmaes"]
         assert warm_archive_size(menu, [15, 8]) == 30
 
-    def test_a_gradient_only_menu_keeps_one_row(self):
-        assert warm_archive_size(["lbfgs", "adam"], [1, 1]) == 1
+    def test_a_gradient_only_menu_gets_the_minimum(self):
+        assert WARM_ARCHIVE_MIN == 10
+        assert warm_archive_size(["lbfgs", "adam"], [1, 1]) == 10
+
+    @pytest.mark.parametrize(
+        "menu,sizes,expected",
+        [
+            (["sepcmaes", "lbfgs"], [9, 1], 10),
+            (["sepcmaes", "lbfgs"], [10, 1], 10),
+            (["sepcmaes", "lbfgs"], [11, 1], 11),
+            # The minimum applies after the doubling for SHADE.
+            (["shade", "lbfgs"], [4, 1], 10),
+            (["shade", "lbfgs"], [6, 1], 12),
+        ],
+    )
+    def test_the_minimum_applies_last(self, menu, sizes, expected):
+        assert warm_archive_size(menu, sizes) == expected
+
+    def test_a_gradient_run_hands_over_ten_rows_with_gradients(self):
+        record = _record(warm_archive_size(["lbfgs", "adam"], [1, 1]))
+        for i in range(12):
+            x = jnp.full((1, D), 12.0 - i)
+            record = record.tell(
+                x,
+                jnp.sum(x**2, axis=1),
+                2.0 * x,
+                improved=jnp.asarray(True),
+                best_index=jnp.asarray(0),
+            )
+        archive_x, archive_f, archive_g, _ = record.archive()
+        # The best ten of twelve points, best first.
+        np.testing.assert_array_equal(archive_x[:, 0], jnp.arange(1.0, 11.0))
+        np.testing.assert_array_equal(archive_f, D * archive_x[:, 0] ** 2)
+        np.testing.assert_array_equal(archive_g, 2.0 * archive_x)
 
     @pytest.mark.parametrize("menu,sizes", [([], []), (["pso"], [8, 8])])
     def test_mismatched_or_empty_menus_raise(self, menu, sizes):
