@@ -708,7 +708,7 @@ def warm_handshake(
     1. **Sanitize** the bundle against ``s0``
        (:func:`l2co_optimizers.sanitize_warm_bundle`): each rejected
        slot becomes absent, and the sigma is clamped to
-       ``[s0 / 100, 100 * s0]``. A non-finite ``bundle.x`` turns
+       ``[1e-6 * s0, 100 * s0]``. A non-finite ``bundle.x`` turns
        ``moves_iterate`` off.
     2. **Reset or continue**, as the receiver's ``HANDSHAKE_POLICY``
        entry says (or always reset, with ``force_reset``). A reset

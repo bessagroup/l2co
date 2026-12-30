@@ -485,7 +485,7 @@ class TestWarmHandshake:
         )
         sigma, conf = sub.transfer_read_fn(new_state)
         assert float(conf) == CONF_EXACT or float(sigma) > 0.0
-        assert float(sigma) == pytest.approx(float(S0) / 100, rel=1e-5)
+        assert float(sigma) == pytest.approx(float(S0) * 1e-6, rel=1e-5)
 
     def test_a_non_finite_best_point_returns_the_held_population(self):
         sub, state = _sub("lbfgs")
