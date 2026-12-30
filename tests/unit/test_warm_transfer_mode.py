@@ -10,6 +10,7 @@ the documented order, as ``test_switching_handshake`` does for ``full``.
 # =============================================================================
 
 # Third-party
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.random as jr
@@ -29,6 +30,7 @@ from l2co.optimizers import (
     build_warm_bundle,
     grad_sub_optimizer,
     optstep_to_subopt,
+    outgoing_mean,
     outgoing_shape,
     sampler_scale,
     warm_archive_size,
@@ -208,23 +210,47 @@ class TestArchive:
         record = _tell(
             _record(k=3), _rows(5.0, 1.0, 5.0, 2.0), [5.0, 1.0, 4.0, 2.0]
         )
-        archive_x, archive_f, archive_g = record.archive()
+        archive_x, archive_f, archive_g, archive_order = record.archive()
         # The two rows at 5.0 are one point: only the better one stays.
         np.testing.assert_array_equal(archive_f, [1.0, 2.0, 4.0])
         np.testing.assert_array_equal(archive_x, _rows(1.0, 2.0, 5.0))
         assert _all_nan(archive_g)
+        np.testing.assert_array_equal(
+            jnp.argsort(archive_order), [0, 2, 1]
+        )  # 1.0, then 5.0 again, then 2.0
+
+    def test_the_order_is_that_of_the_evaluations(self):
+        record = _record(k=2)  # W = 8
+        for i in range(11):
+            # The ring wraps; the losses are not in the order of time.
+            record = _tell(record, _rows(i), [(i * 5) % 11])
+        archive_x, _, _, archive_order = record.archive()
+        points = np.asarray(archive_x)[:, 0]
+        # The window holds 3 to 10, so its oldest row is 3.
+        np.testing.assert_array_equal(archive_order, points - 3)
+        bundle = build_warm_bundle(self._best(), record)
+        np.testing.assert_array_equal(bundle.archive_order, archive_order)
+
+    def _best(self):
+        return TransferBundle(
+            x=_rows(9.0)[0],
+            f=jnp.asarray(1.0),
+            sigma=jnp.asarray(0.3),
+            conf_sigma=jnp.asarray(CONF_EXACT),
+        )
 
     def test_unfilled_rows_are_nan(self):
-        archive_x, archive_f, _ = _tell(
+        archive_x, archive_f, _, archive_order = _tell(
             _record(k=3), _rows(1.0), [1.0]
         ).archive()
         assert archive_f[0] == 1.0
+        assert _all_nan(archive_order[1:]) and archive_order[0] >= 0
         assert _all_nan(archive_f[1:]) and _all_nan(archive_x[1:])
 
     def test_distinct_is_bitwise(self):
         # 0.0 and -0.0 compare equal as floats but differ in bits.
         xs = jnp.stack([jnp.zeros(D), -jnp.zeros(D)])
-        _, archive_f, _ = _tell(_record(k=2), xs, [1.0, 2.0]).archive()
+        _, archive_f, _, _ = _tell(_record(k=2), xs, [1.0, 2.0]).archive()
         np.testing.assert_array_equal(archive_f, [1.0, 2.0])
 
 
@@ -307,6 +333,32 @@ class TestBuildWarmBundle:
             jax.tree.leaves(got), jax.tree.leaves(shape), strict=True
         ):
             np.testing.assert_array_equal(a, b)
+
+    def test_the_mean_of_the_outgoing_search_passes_through(self):
+        subs = [
+            _sub("adam", learning_rate=0.1)[0],
+            _sub("sepcmaes")[0],
+            _sub("pso")[0],
+        ]
+        x = _rows(5.0)[0]
+        states = [sub.init_fn(x, jr.key(0)) for sub in subs]
+        states[1] = states[1].replace(mean=_rows(4.5)[0])
+        read = jax.jit(lambda i: outgoing_mean(subs, states, i, x))
+        # Adam and PSO sample around no mean; a negative index is clamped.
+        assert _all_nan(read(0)) and _all_nan(read(2)) and _all_nan(read(-1))
+        np.testing.assert_array_equal(read(1), _rows(4.5)[0])
+
+        best, record = self._stalled()
+        best = eqx.tree_at(lambda b: b.mean, best, read(1))
+        bundle = build_warm_bundle(best, record)
+        np.testing.assert_array_equal(bundle.mean, _rows(4.5)[0])
+        # The mean does not replace the last point.
+        np.testing.assert_array_equal(bundle.x, x)
+        assert float(bundle.f) == 9.0
+        # Without a usable last point both the point and the mean go.
+        best, record = self._stalled(last_f=NAN)
+        best = eqx.tree_at(lambda b: b.mean, best, read(1))
+        assert _all_nan(build_warm_bundle(best, record).mean)
 
     def _stalled(self, last_x=5.0, last_f=9.0):
         """Best at 1.0 with loss 1, then a worse gradient step."""
@@ -485,7 +537,7 @@ class TestWarmHandshake:
         )
         sigma, conf = sub.transfer_read_fn(new_state)
         assert float(conf) == CONF_EXACT or float(sigma) > 0.0
-        assert float(sigma) == pytest.approx(float(S0) / 100, rel=1e-5)
+        assert float(sigma) == pytest.approx(float(S0) * 1e-6, rel=1e-5)
 
     def test_a_non_finite_best_point_returns_the_held_population(self):
         sub, state = _sub("lbfgs")
