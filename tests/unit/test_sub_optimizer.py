@@ -188,6 +188,25 @@ class TestWarmStartReader:
         )
         assert pop.warm_start_read_fn is l2co_optimizers.read_warm_start_absent
 
+    def test_shape_reader_is_copied_and_defaults_to_absent(self, problem):
+        """The shape a ``warm`` switch carries (l2co-optimizers ADR 0018)."""
+        absent = l2co_optimizers.read_shape_absent
+        plain = pop_sub_optimizer(
+            init_fn=None, ask_fn=None, tell_fn=None, popsize=4, name_hash=1
+        )
+        assert plain.shape_read_fn is absent
+        for name in ("sepcmaes", "lbfgs"):
+            sub = optstep_to_subopt(_step(name), **problem)
+            assert sub.shape_read_fn is not absent
+        # Parallel runs have a shape each, and a switch carries one.
+        several = grad_sub_optimizer(
+            l2co_optimizers.normalized_optax_normal["adam"](learning_rate=0.1),
+            name_hash=0,
+            popsize=2,
+            shape_read_fn=lambda state, x: None,
+        )
+        assert several.shape_read_fn is absent
+
     def test_gradient_step_reports_absent(self, problem):
         step = _step("lbfgs")
         sub = optstep_to_subopt(step, **problem)

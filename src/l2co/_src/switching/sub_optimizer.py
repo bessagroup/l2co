@@ -50,6 +50,7 @@ from l2co_optimizers import (
     LossFunction,
     OptimizationStep,
     optimizer_parts,
+    read_shape_absent,
     read_warm_start_absent,
     step_fevals,
 )
@@ -184,6 +185,13 @@ class SubOpt(eqx.Module):
         :func:`~l2co_optimizers.read_warm_start_absent` (a NaN mean and
         a diagonal of ones), which is what every optimizer but a
         distribution ES reports.
+    shape_read_fn : Callable
+        ``shape_read_fn(sub_state, x) -> Shape`` -- which directions of
+        its search are wide and which are narrow, for a ``warm`` switch
+        out of this sub-optimizer (l2co-optimizers ADR 0018). Copied
+        from the parts by :func:`optstep_to_subopt`. Defaults to
+        :func:`~l2co_optimizers.read_shape_absent`, a shape with no
+        part present, which the ``warm`` writers skip.
     warm_write_fn : Callable | None
         ``warm_write_fn(bundle, sub_state, key, s0) -> sub_state`` --
         this sub-optimizer's ``warm`` writer (l2co-optimizers ADR 0016),
@@ -221,6 +229,7 @@ class SubOpt(eqx.Module):
     warm_start_read_fn: Callable = eqx.field(
         static=True, default=read_warm_start_absent
     )
+    shape_read_fn: Callable = eqx.field(static=True, default=read_shape_absent)
     warm_write_fn: Callable | None = eqx.field(static=True, default=None)
 
     @property
@@ -366,6 +375,7 @@ def grad_sub_optimizer(
     transfer_write_fn: Callable | None = None,
     popsize: int = 1,
     warm_start_read_fn: Callable = read_warm_start_absent,
+    shape_read_fn: Callable = read_shape_absent,
     warm_write_fn: Callable | None = None,
 ) -> SubOpt:
     """Wrap an optax gradient transformation as a ``SubOpt``.
@@ -399,6 +409,9 @@ def grad_sub_optimizer(
     warm_start_read_fn : Callable, optional
         See :attr:`SubOpt.warm_start_read_fn`. Defaults to
         :func:`~l2co_optimizers.read_warm_start_absent`.
+    shape_read_fn : Callable, optional
+        See :attr:`SubOpt.shape_read_fn`. Defaults to
+        :func:`~l2co_optimizers.read_shape_absent`.
     warm_write_fn : Callable | None, optional
         See :attr:`SubOpt.warm_write_fn`. Defaults to ``None``.
 
@@ -419,6 +432,8 @@ def grad_sub_optimizer(
         transfer_read_fn = per_member_reader(transfer_read_fn)
     if popsize > 1:
         warm_write_fn = None
+        # Parallel runs have a shape each, and a switch carries one.
+        shape_read_fn = read_shape_absent
 
     def init_fn(params: PyTree, key: PRNGKeyArray) -> PyTree:
         """Initialise the optax transform's internal state.
@@ -499,6 +514,7 @@ def grad_sub_optimizer(
         transfer_read_fn=transfer_read_fn,
         transfer_write_fn=transfer_write_fn,
         warm_start_read_fn=warm_start_read_fn,
+        shape_read_fn=shape_read_fn,
         warm_write_fn=warm_write_fn,
     )
 
@@ -517,6 +533,7 @@ def pop_sub_optimizer(
     transfer_write_fn: Callable | None = None,
     own_ask: bool = False,
     warm_start_read_fn: Callable = read_warm_start_absent,
+    shape_read_fn: Callable = read_shape_absent,
     warm_write_fn: Callable | None = None,
 ) -> SubOpt:
     """Wrap an evosax-style ``(init, ask, tell)`` triple as a ``SubOpt``.
@@ -547,6 +564,9 @@ def pop_sub_optimizer(
     warm_start_read_fn : Callable, optional
         See :attr:`SubOpt.warm_start_read_fn`. Defaults to
         :func:`~l2co_optimizers.read_warm_start_absent`.
+    shape_read_fn : Callable, optional
+        See :attr:`SubOpt.shape_read_fn`. Defaults to
+        :func:`~l2co_optimizers.read_shape_absent`.
     warm_write_fn : Callable | None, optional
         See :attr:`SubOpt.warm_write_fn`. Defaults to ``None``.
 
@@ -570,6 +590,7 @@ def pop_sub_optimizer(
         transfer_write_fn=transfer_write_fn,
         own_ask=own_ask,
         warm_start_read_fn=warm_start_read_fn,
+        shape_read_fn=shape_read_fn,
         warm_write_fn=warm_write_fn,
     )
 
@@ -637,6 +658,7 @@ def optstep_to_subopt(
             transfer_write_fn=parts.transfer_write_fn,
             popsize=parts.popsize,
             warm_start_read_fn=parts.warm_start_read_fn,
+            shape_read_fn=parts.switch_ports.read_bundle_shape,
             warm_write_fn=parts.warm_write_fn,
         )
     return pop_sub_optimizer(
@@ -652,5 +674,6 @@ def optstep_to_subopt(
         transfer_write_fn=parts.transfer_write_fn,
         own_ask=parts.own_ask,
         warm_start_read_fn=parts.warm_start_read_fn,
+        shape_read_fn=parts.switch_ports.read_bundle_shape,
         warm_write_fn=parts.warm_write_fn,
     )

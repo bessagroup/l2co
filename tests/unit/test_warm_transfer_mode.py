@@ -29,6 +29,7 @@ from l2co.optimizers import (
     build_warm_bundle,
     grad_sub_optimizer,
     optstep_to_subopt,
+    outgoing_shape,
     sampler_scale,
     warm_archive_size,
     warm_handshake,
@@ -274,6 +275,38 @@ class TestBuildWarmBundle:
         np.testing.assert_array_equal(bundle.archive_g, _rows(0.2, 0.1))
         np.testing.assert_allclose(bundle.last_step, _rows(1.0)[0])
         np.testing.assert_allclose(bundle.last_grad_change, _rows(0.1)[0])
+        assert not bool(bundle.shape.has_diagonal)
+
+    def test_the_shape_of_the_outgoing_search_passes_through(self):
+        subs = [_sub("adam", learning_rate=0.1)[0], _sub("sepcmaes")[0]]
+        x = jnp.full(6, 0.5)
+        states = [
+            sub.init_fn(x, k)
+            for sub, k in zip(subs, jr.split(jr.key(0)), strict=True)
+        ]
+        wide = jnp.geomspace(1.0, 100.0, 6)
+        states[1] = states[1].replace(C=wide, generation_counter=10_000)
+        read = jax.jit(lambda i: outgoing_shape(subs, states, i, x))
+        # Adam learns no shape, and a negative index is clamped.
+        assert not bool(read(0).has_diagonal)
+        assert not bool(read(-1).has_diagonal)
+        shape = read(1)
+        assert bool(shape.has_diagonal)
+        np.testing.assert_allclose(
+            (shape.diagonal / shape.diagonal[0]) ** 2, wide, rtol=1e-4
+        )
+        full = TransferBundle(
+            x=x,
+            f=jnp.asarray(1.0),
+            sigma=jnp.asarray(0.3),
+            conf_sigma=jnp.asarray(CONF_ESTIMATED),
+            shape=shape,
+        )
+        got = build_warm_bundle(full, WarmRecord.init(x, 2)).shape
+        for a, b in zip(
+            jax.tree.leaves(got), jax.tree.leaves(shape), strict=True
+        ):
+            np.testing.assert_array_equal(a, b)
 
     def _stalled(self, last_x=5.0, last_f=9.0):
         """Best at 1.0 with loss 1, then a worse gradient step."""

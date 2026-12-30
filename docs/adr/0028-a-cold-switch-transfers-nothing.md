@@ -115,7 +115,8 @@ settled the modes:
   nothing: the hand-over of the best point and the width both measured
   as helpful. Shape transfer did not help in any of three runs (BBOB
   10/40D scripted oracle, 65 pairs at 10/40D, CUTEst near 100D and
-  embedded BBOB at 256/1024D), so it is closed.
+  embedded BBOB at 256/1024D), so it is closed. (Overridden for `warm` on
+  2026-12-30; see the last update below.)
 - **A learned per-switch choice is deferred.** It is built only if fixed
   always-`full` and always-`cold` arms each win on some segment
   (l2co_experiments#84).
@@ -138,3 +139,13 @@ ADR 0031 amends this record:
   a same-optimizer restart. The rule above, that re-selecting the
   running optimizer is never a switch, now holds for `full` and `warm`
   only.
+
+## Update 2026-12-30: `warm` carries a shape
+
+The update of 2026-11-17 closed the transfer of shape, because it helped in
+none of three runs. The user overrides that decision for `warm`. Those runs
+compared the transfer with and without the shape. On some problems a warmer
+start reduces the performance, and `cold` covers those problems, so `warm` can
+carry as much as possible. The bundle now holds a `Shape`, which
+`outgoing_shape` reads from the outgoing optimizer (l2co-optimizers ADR 0018).
+`full` and `cold` do not change: they still carry no shape.

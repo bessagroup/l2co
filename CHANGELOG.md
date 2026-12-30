@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A `warm` switch carries the shape of the outgoing search**
+  (`docs/adr/0028`, update of 2026-12-30; l2co-optimizers ADR 0018).
+  `outgoing_shape` reads which directions are wide and which are narrow,
+  and `SubOpt` has a new field `shape_read_fn`. Needs an l2co-optimizers
+  with `read_shape_absent`. Earlier `warm` results do not reproduce.
+  `full` and `cold` do not change.
 - **A `warm` switch starts at the last point** (`docs/adr/0031`, update
   of 2026-12-30). The bundle's `x`, `f` and gradient come from the last
   evaluated iterate of a gradient optimizer, or from the best row of a
