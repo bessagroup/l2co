@@ -18,6 +18,9 @@ environment and l2co's strategy wrapper all call.
 * :func:`build_warm_bundle` -- the ``full`` bundle moved to the last
   point, plus the record's slots, as one
   :class:`~l2co_optimizers.TransferBundle`.
+* :func:`outgoing_shape` and :func:`outgoing_mean` -- what the outgoing
+  optimizer learned: the shape of its search, and the mean it samples
+  around.
 * :func:`warm_scale` and :func:`sampler_scale` -- ``s0``, the init scale
   that the sigma clamp is centred on.
 * :func:`warm_handshake` -- the applier: reset or continue, the
@@ -66,6 +69,7 @@ __all__ = [
     "WARM_WINDOW_FACTOR",
     "WarmRecord",
     "build_warm_bundle",
+    "outgoing_mean",
     "outgoing_shape",
     "sampler_scale",
     "warm_archive_size",
@@ -508,15 +512,16 @@ def build_warm_bundle(
     The bundle's point, loss and gradient move together, from the run's
     best point to the last point of the outgoing optimizer
     (:attr:`WarmRecord.last_x`). If that point or its loss is not
-    finite, all three stay at the best point.
+    finite, all three stay at the best point, and the mean becomes
+    absent: it belongs to the region that gave no usable point.
 
     Parameters
     ----------
     bundle : TransferBundle
         What a ``full`` switch hands over: the run's best point and loss,
-        the outgoing optimizer's scale and ``moves_iterate``. Its
-        ``mean``, ``diag_scale`` and ``shape``
-        (:func:`outgoing_shape`) carry through unchanged.
+        the outgoing optimizer's scale and ``moves_iterate``. The caller
+        also fills ``mean`` (:func:`outgoing_mean`) and ``shape``
+        (:func:`outgoing_shape`).
     record : WarmRecord
         The run's record.
 
@@ -552,7 +557,12 @@ def build_warm_bundle(
         sigma=bundle.sigma,
         conf_sigma=bundle.conf_sigma,
         moves_iterate=use_last | jnp.asarray(bundle.moves_iterate),
-        mean=bundle.mean,
+        mean=jax.tree.map(
+            lambda leaf: jnp.where(use_last, leaf, jnp.nan).astype(
+                jnp.asarray(leaf).dtype
+            ),
+            bundle.mean,
+        ),
         diag_scale=bundle.diag_scale,
         shape=bundle.shape,
         g_best=_tree_where(use_last, record.last_g, record.g_best),
@@ -601,6 +611,47 @@ def outgoing_shape(
             sub.shape_read_fn(sub_state, x),
             layout,
         )
+
+    branches = [
+        make_branch(sub, state)
+        for sub, state in zip(sub_optimizers, sub_states, strict=True)
+    ]
+    return jax.lax.switch(jnp.clip(idx, 0, len(branches) - 1), branches, None)
+
+
+def outgoing_mean(
+    sub_optimizers: Sequence[SubOpt],
+    sub_states: Sequence[PyTree],
+    idx: Array | int,
+    x: PyTree,
+) -> PyTree:
+    """The mean that the outgoing sub-optimizer samples around.
+
+    What a ``warm`` switch puts in the bundle's ``mean`` slot
+    (l2co-optimizers ADR 0016). A receiver that samples around a mean of
+    its own starts there; every other receiver starts at the last point.
+
+    Parameters
+    ----------
+    sub_optimizers : Sequence[SubOpt]
+        The menu.
+    sub_states : Sequence[PyTree]
+        Their states, in the same order.
+    idx : Array | int
+        Index of the outgoing one; it may be traced. It is clamped to
+        the menu, so a caller must discard the result before any run.
+    x : PyTree
+        One solution, for the structure.
+
+    Returns
+    -------
+    PyTree
+        The mean, shaped as ``x``. All NaN for a sub-optimizer without
+        one: a gradient optimizer, or one whose population is its state.
+    """
+
+    def make_branch(sub: SubOpt, sub_state: PyTree) -> Callable:
+        return lambda _: _as_float(sub.warm_start_read_fn(sub_state, x)[0])
 
     branches = [
         make_branch(sub, state)

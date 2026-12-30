@@ -22,7 +22,7 @@ ADR 0028.
 |---|---|---|
 | `full` | The handshake of ADR 0028: the best point and the outgoing scale. The default, and byte-identical to the runs before this record. | 0 |
 | `cold` | ADR 0028's cold start, renamed from `none`. The incoming optimizer starts from its own `init` at a fresh sampler draw. Only the run's best-so-far and its budget stay. | 1 |
-| `warm` | The last point of the outgoing optimizer with its loss and gradient, the outgoing scale, an archive of good points and the last secant pair (plan section 3, and the update of 2026-12-30 below). | 2 |
+| `warm` | The last point of the outgoing optimizer with its loss and gradient, its mean if it samples around one, the outgoing scale, an archive of good points and the last secant pair (plan section 3, and the update of 2026-12-30 below). | 2 |
 
 Codes are positions, and the tuple is append-only, so `cold` keeps the
 code that `none` had. A traced per-switch mode in the rl2co environment
@@ -146,6 +146,28 @@ The optax bridge of rl2co keeps no record (rl2co ADR 0014).
 The incoming optimizer can start at a worse loss than the best one. If
 the outgoing optimizer ran far away and stayed finite, the incoming one
 starts there. No run compared the two start points yet.
+
+## Update 2026-12-30: the mean of a distribution optimizer
+
+The rule above hands over the best sample of the last generation, because
+the mean has no measured loss. But the outgoing distribution was centered
+on its mean, and a sample is about half a width or more away from it. The
+mean now crosses next to the last point and does not replace it.
+
+- `outgoing_mean(sub_optimizers, sub_states, idx, x)` reads it, as
+  `outgoing_shape` reads the shape. It is NaN for an optimizer without a
+  mean. The strategy wrapper here, and the environment, the population
+  bridge and the optax bridge in rl2co, put it in the bundle's `mean`.
+- A receiver that samples around a mean starts there. Every other receiver
+  starts at the last point. The writers of l2co-optimizers hold this rule
+  (its ADR 0016).
+- If the last point is not finite, the point, the loss and the gradient
+  come from the best point, and `build_warm_bundle` drops the mean. It
+  belongs to a region that gave no usable point.
+- No path makes an extra function evaluation.
+
+Risk: on a function with many local minima, the mean can lie in a worse
+place than the samples. No run compared the two starts yet.
 
 ## Consequences
 

@@ -1608,6 +1608,23 @@ class TestWarmTransferMode:
         assert not bool(jnp.any(jnp.all(rows == before.best_solution, axis=1)))
         assert bool(jnp.all(jnp.isnan(population[incoming.popsize :])))
 
+    @pytest.mark.parametrize("stage0_idx", [0, 1])
+    def test_a_distribution_starts_at_the_mean_of_a_distribution(
+        self, stage0_idx
+    ):
+        # sepcmaes (0) or adam (1) -> cma-es (2). Adam has no mean, so
+        # cma-es starts at its last point.
+        menu = (SEPCMAES, ADAM, OptimizationStep("cma_es"))
+        _, before, _, after, _ = _bundle_fire(
+            stage0_idx, 2, menu=menu, mode="per_optimizer", edit_strategy=_warm
+        )
+        last = before.warm_record.last_x
+        mean = before.sub_states[0].mean if stage0_idx == 0 else last
+        np.testing.assert_allclose(
+            np.ravel(after.sub_states[2].mean), np.ravel(mean), rtol=1e-6
+        )
+        assert stage0_idx == 1 or not np.allclose(mean, last)
+
     @pytest.mark.parametrize("stage0_idx,row", [(0, 2), (1, 0)])
     def test_after_a_stall_the_incoming_starts_at_the_last_point(
         self, stage0_idx, row

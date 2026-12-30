@@ -10,6 +10,7 @@ the documented order, as ``test_switching_handshake`` does for ``full``.
 # =============================================================================
 
 # Third-party
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.random as jr
@@ -29,6 +30,7 @@ from l2co.optimizers import (
     build_warm_bundle,
     grad_sub_optimizer,
     optstep_to_subopt,
+    outgoing_mean,
     outgoing_shape,
     sampler_scale,
     warm_archive_size,
@@ -307,6 +309,32 @@ class TestBuildWarmBundle:
             jax.tree.leaves(got), jax.tree.leaves(shape), strict=True
         ):
             np.testing.assert_array_equal(a, b)
+
+    def test_the_mean_of_the_outgoing_search_passes_through(self):
+        subs = [
+            _sub("adam", learning_rate=0.1)[0],
+            _sub("sepcmaes")[0],
+            _sub("pso")[0],
+        ]
+        x = _rows(5.0)[0]
+        states = [sub.init_fn(x, jr.key(0)) for sub in subs]
+        states[1] = states[1].replace(mean=_rows(4.5)[0])
+        read = jax.jit(lambda i: outgoing_mean(subs, states, i, x))
+        # Adam and PSO sample around no mean; a negative index is clamped.
+        assert _all_nan(read(0)) and _all_nan(read(2)) and _all_nan(read(-1))
+        np.testing.assert_array_equal(read(1), _rows(4.5)[0])
+
+        best, record = self._stalled()
+        best = eqx.tree_at(lambda b: b.mean, best, read(1))
+        bundle = build_warm_bundle(best, record)
+        np.testing.assert_array_equal(bundle.mean, _rows(4.5)[0])
+        # The mean does not replace the last point.
+        np.testing.assert_array_equal(bundle.x, x)
+        assert float(bundle.f) == 9.0
+        # Without a usable last point both the point and the mean go.
+        best, record = self._stalled(last_f=NAN)
+        best = eqx.tree_at(lambda b: b.mean, best, read(1))
+        assert _all_nan(build_warm_bundle(best, record).mean)
 
     def _stalled(self, last_x=5.0, last_f=9.0):
         """Best at 1.0 with loss 1, then a worse gradient step."""
