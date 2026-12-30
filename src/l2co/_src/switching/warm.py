@@ -1,20 +1,23 @@
 """The ``warm`` transfer mode: the run-filled slots, the builder, the applier.
 
-A ``warm`` switch (``docs/adr/0031``) hands the incoming optimizer more
-than the ``full`` bundle's best point and scale. The run also hands
-over the gradient at the best point, an archive of other good points and
-its last secant pair. l2co-optimizers defines the bundle slots, checks
-them and writes them into each optimizer (its ADR 0016). This module is
-the l2co half (ADR 0019): one record, one builder and one applier, which
-the rl2co bridge, the rl2co environment and l2co's strategy wrapper all
-call.
+A ``warm`` switch (``docs/adr/0031``) starts the incoming optimizer at
+the *last* point of the outgoing one, with its loss and its gradient,
+where ``full`` starts it at the run's best point. The run also hands
+over an archive of recent good points and its last secant pair, so
+everything in the bundle describes the same region. l2co-optimizers
+defines the bundle slots, checks them and writes them into each
+optimizer (its ADR 0016). This module is the l2co half (ADR 0019): one
+record, one builder and one applier, which the rl2co bridge, the rl2co
+environment and l2co's strategy wrapper all call.
 
 * :class:`WarmRecord` -- the slots the *run* fills while it runs: the
-  gradient at the best point, a window of recent evaluations for the
+  last point with its loss and gradient, the gradient at the best point
+  (for the fallback), a window of recent evaluations for the
   archive, and the last two gradient centres for the secant pair.
 * :func:`warm_archive_size` -- ``K``, the archive's number of rows.
-* :func:`build_warm_bundle` -- the ``full`` bundle plus the record's
-  slots, as one :class:`~l2co_optimizers.TransferBundle`.
+* :func:`build_warm_bundle` -- the ``full`` bundle moved to the last
+  point, plus the record's slots, as one
+  :class:`~l2co_optimizers.TransferBundle`.
 * :func:`warm_scale` and :func:`sampler_scale` -- ``s0``, the init scale
   that the sigma clamp is centred on.
 * :func:`warm_handshake` -- the applier: reset or continue, the
@@ -197,6 +200,14 @@ class WarmRecord(eqx.Module):
         The gradient at the run's best point, shaped as one solution.
         Saved each time the best point improves. If a population step
         made the improvement, it is NaN: that step has no gradient.
+        Handed over only when the last point is not usable.
+    last_x : PyTree
+        The last point: the last evaluated iterate of a gradient step,
+        or the best row of a population step's generation.
+    last_f : Float[Array, ""]
+        The loss measured at :attr:`last_x`.
+    last_g : PyTree
+        The gradient at :attr:`last_x`, NaN after a population step.
     window_x : PyTree
         The last ``W = 4K`` evaluated points of the run, in a ring
         buffer, with a leading axis of ``W``. An unfilled row is NaN.
@@ -220,6 +231,9 @@ class WarmRecord(eqx.Module):
     """
 
     g_best: PyTree
+    last_x: PyTree
+    last_f: Float[Array, ""]
+    last_g: PyTree
     window_x: PyTree
     window_f: Float[Array, " W"]
     window_g: PyTree
@@ -261,6 +275,9 @@ class WarmRecord(eqx.Module):
         window = WARM_WINDOW_FACTOR * archive_size
         return cls(
             g_best=_nan_tree(x),
+            last_x=_nan_tree(x),
+            last_f=jnp.asarray(jnp.nan, dtype=float),
+            last_g=_nan_tree(x),
             window_x=_nan_tree(x, rows=window),
             window_f=jnp.full((window,), jnp.nan, dtype=float),
             window_g=_nan_tree(x, rows=window),
@@ -285,6 +302,7 @@ class WarmRecord(eqx.Module):
         *,
         improved: Bool[Array, ""],
         best_index: Int[Array, ""],
+        last_index: Int[Array, ""] | None = None,
     ) -> WarmRecord:
         """Record one generation's evaluations.
 
@@ -293,6 +311,9 @@ class WarmRecord(eqx.Module):
         padding past the active optimizer's population size is not an
         evaluation. If more than ``W`` rows are valid, only the last
         ``W`` enter.
+
+        The generation also sets the last point, finite or not:
+        :func:`build_warm_bundle` decides whether it is usable.
 
         Parameters
         ----------
@@ -311,8 +332,13 @@ class WarmRecord(eqx.Module):
             :attr:`g_best` must agree, so the record does not keep a best
             of its own.
         best_index : Int[Array, ""]
-            The row that improved the best point. Read only when
-            ``improved``.
+            The row with the lowest loss of this generation. It is the
+            run's new best point when ``improved``.
+        last_index : Int[Array, ""] or None, optional
+            The row that is the last point. ``None`` (default) is
+            ``best_index``, the rule for a population step. A gradient
+            step passes 0: its iterate is row 0, and any other row is a
+            draw around it.
 
         Returns
         -------
@@ -346,16 +372,29 @@ class WarmRecord(eqx.Module):
 
         best_grad = jax.tree.map(lambda g: g[best_index], rows_grads)
         g_best = _tree_where(improved, best_grad, self.g_best)
+        last = best_index if last_index is None else last_index
         return eqx.tree_at(
             lambda r: (
                 r.g_best,
+                r.last_x,
+                r.last_f,
+                r.last_g,
                 r.window_x,
                 r.window_f,
                 r.window_g,
                 r.window_next,
             ),
             self,
-            (g_best, window_x, window_f, window_g, window_next),
+            (
+                g_best,
+                jax.tree.map(lambda p: p[last], population),
+                fitness[last],
+                jax.tree.map(lambda g: g[last], rows_grads),
+                window_x,
+                window_f,
+                window_g,
+                window_next,
+            ),
         )
 
     def move_centre(
@@ -461,7 +500,12 @@ class WarmRecord(eqx.Module):
 def build_warm_bundle(
     bundle: TransferBundle, record: WarmRecord
 ) -> TransferBundle:
-    """The ``warm`` bundle: the ``full`` bundle plus the run-filled slots.
+    """The ``warm`` bundle: the last point plus the run-filled slots.
+
+    The bundle's point, loss and gradient move together, from the run's
+    best point to the last point of the outgoing optimizer
+    (:attr:`WarmRecord.last_x`). If that point or its loss is not
+    finite, all three stay at the best point.
 
     Parameters
     ----------
@@ -475,23 +519,38 @@ def build_warm_bundle(
     Returns
     -------
     TransferBundle
-        ``bundle`` with ``g_best``, the archive (:meth:`WarmRecord.archive`)
-        and the secant pair (:meth:`WarmRecord.secant_pair`) filled in.
+        ``bundle`` with ``x``, ``f`` and ``g_best`` (the gradient at
+        ``x``) from the last point, and the archive
+        (:meth:`WarmRecord.archive`) and the secant pair
+        (:meth:`WarmRecord.secant_pair`) filled in. ``moves_iterate`` is
+        true with a usable last point: the outgoing optimizer made that
+        point, so the receiver does not know it, also when the receiver
+        holds the run's best point. On the fallback it stays the
+        caller's.
         Nothing is checked here: the receiver's writer and
         :func:`warm_handshake` sanitize the bundle against the receiver's
         ``s0``.
     """
     archive_x, archive_f, archive_g = record.archive()
     last_step, last_grad_change = record.secant_pair()
+    use_last = jnp.isfinite(record.last_f) & _rows_finite(
+        jax.tree.map(lambda leaf: leaf[None], record.last_x), 1
+    ).squeeze(0)
     return TransferBundle(
-        x=bundle.x,
-        f=bundle.f,
+        x=jax.tree.map(
+            lambda new, old: jnp.where(use_last, new, old).astype(
+                jnp.asarray(old).dtype
+            ),
+            record.last_x,
+            bundle.x,
+        ),
+        f=jnp.where(use_last, record.last_f, bundle.f),
         sigma=bundle.sigma,
         conf_sigma=bundle.conf_sigma,
-        moves_iterate=bundle.moves_iterate,
+        moves_iterate=use_last | jnp.asarray(bundle.moves_iterate),
         mean=bundle.mean,
         diag_scale=bundle.diag_scale,
-        g_best=record.g_best,
+        g_best=_tree_where(use_last, record.last_g, record.g_best),
         archive_x=archive_x,
         archive_f=archive_f,
         archive_g=archive_g,
@@ -599,7 +658,7 @@ def warm_handshake(
     1. **Sanitize** the bundle against ``s0``
        (:func:`l2co_optimizers.sanitize_warm_bundle`): each rejected
        slot becomes absent, and the sigma is clamped to
-       ``[s0 / 100, 100 * s0]``. A non-finite best point turns
+       ``[s0 / 100, 100 * s0]``. A non-finite ``bundle.x`` turns
        ``moves_iterate`` off.
     2. **Reset or continue**, as the receiver's ``HANDSHAKE_POLICY``
        entry says (or always reset, with ``force_reset``). A reset
@@ -610,13 +669,13 @@ def warm_handshake(
     4. **Produce the population**. A receiver with its own ``ask`` asks
        for itself, against the state just written. Any other population
        optimizer gets :func:`l2co_optimizers.warm_population` with
-       ``key_ask``: the best point and the archive rows, distinct, best
-       first, with the gap filled around the best point at sigma. These
+       ``key_ask``: ``bundle.x`` and the archive rows, distinct, best
+       first, with the gap filled around ``bundle.x`` at sigma. These
        are the rows that the DE, SHADE and PSO writers store, so the
        evaluated population matches the stored one. Under ``jit`` the
        match is exact. Run op by op, the fill rows can differ in the
        last bit, because one of the two copies is compiled inside a
-       ``lax.cond``. A gradient optimizer gets the best point.
+       ``lax.cond``. A gradient optimizer gets ``bundle.x``.
 
     Parameters
     ----------
@@ -639,7 +698,7 @@ def warm_handshake(
         The ``popsize`` rows ``sub`` already holds, returned unchanged
         when the sanitized bundle does not move the iterate. ``None``
         (default) is for a caller that hands over only on a move: then a
-        population optimizer without a usable best point asks for
+        population optimizer without a usable ``bundle.x`` asks for
         itself, and a gradient optimizer gets the layout as under
         ``full``.
     force_reset : bool, optional
