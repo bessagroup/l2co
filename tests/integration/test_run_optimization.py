@@ -1,3 +1,4 @@
+from dataclasses import replace
 from functools import partial
 
 import jax.random as jr
@@ -22,9 +23,9 @@ from l2co.history import history_to_xarray_realizations
 from l2co_tasks import create_bbob_task
 from l2co_tasks import create_pde_task
 from l2co.sampling import normal_sampling
-from l2co_tasks import Task
+from l2co_tasks import Box, Task
 
-from tests import ALL_OPTIMIZERS, OPTIMIZATION_STEPS
+from tests import ALL_OPTIMIZERS, NEEDS_BOX, OPTIMIZATION_STEPS
 
 # =============================================================================
 
@@ -123,6 +124,9 @@ def test_all_optimizers(optimizer: OptimizationStep):
         seed=0,
         dimensionality=2,
     )
+    if optimizer.optimizer in NEEDS_BOX:
+        # The input domain of a BBOB task is the unit box.
+        task = replace(task, constraints=(Box(0.0, 1.0),))
     run(
         optimizer=optimizer,
         task=task,
