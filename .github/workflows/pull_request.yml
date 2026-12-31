@@ -34,33 +34,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: l2co
-      # Siblings come from 'main' for a PR into main and from 'develop'
-      # otherwise -- including a PR into a feature branch, which the
-      # siblings don't have.
-      - name: Checkout l2co-tasks (sibling editable dep)
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/l2co-tasks
-          path: l2co-tasks
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
-      - name: Checkout l2co-optimizers (sibling editable dep)
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/l2co-optimizers
-          path: l2co-optimizers
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
-      - name: Checkout f3dasm (sibling editable dep)
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/f3dasm
-          path: f3dasm
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
-      - name: Checkout bessaplots (sibling editable dep)
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/bessaplots
-          path: bessaplots
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
+      # Uses the sibling branch with the same name as this pull request's
+      # branch, if there is one. The script has the full rule, and the log of
+      # this step shows the branch of each sibling.
+      - name: Checkout siblings (editable deps)
+        run: bash l2co/.github/scripts/checkout_siblings.sh
       - name: Set up Python ${{ matrix.version }}
         uses: actions/setup-python@v5
         with:
@@ -103,33 +81,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: l2co
-      # Siblings come from 'main' for a PR into main and from 'develop'
-      # otherwise -- including a PR into a feature branch, which the
-      # siblings don't have.
-      - name: Checkout l2co-tasks
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/l2co-tasks
-          path: l2co-tasks
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
-      - name: Checkout l2co-optimizers
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/l2co-optimizers
-          path: l2co-optimizers
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
-      - name: Checkout f3dasm
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/f3dasm
-          path: f3dasm
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
-      - name: Checkout bessaplots
-        uses: actions/checkout@v4
-        with:
-          repository: bessagroup/bessaplots
-          path: bessaplots
-          ref: ${{ github.base_ref == 'main' && 'main' || 'develop' }}
+      # Uses the sibling branch with the same name as this pull request's
+      # branch, if there is one. The script has the full rule, and the log of
+      # this step shows the branch of each sibling.
+      - name: Checkout siblings (editable deps)
+        run: bash l2co/.github/scripts/checkout_siblings.sh
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:

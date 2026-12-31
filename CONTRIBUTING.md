@@ -54,3 +54,9 @@ Before submitting your Pull Request, make sure to verify your contribution by ru
 Ensure all commands complete successfully without errors before submitting your Pull Request.
 
 > Note: These tests are also run whenever a pull request is created, as part of the continuous integration (CI) process.
+
+### Changes that span two repositories
+
+The CI tests a pull request together with the sibling repositories `l2co-tasks`, `l2co-optimizers`, `f3dasm` and `bessaplots`. By default it uses their `develop` branch. If your change also needs a change in a sibling, give the sibling branch exactly the same name as the branch of your l2co pull request. The CI then uses that branch. A pull request into `main` always uses `main`.
+
+The log of the step "Checkout siblings" shows the branch of each sibling. The rule is in `.github/scripts/checkout_siblings.sh`.
